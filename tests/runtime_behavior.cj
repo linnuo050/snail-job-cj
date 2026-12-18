@@ -1,6 +1,6 @@
 package snailjob
 
-import std.sync.*
+import std.sync.{AtomicBool, AtomicInt64}
 
 /**
  * 依次运行队列、隔离、监控、恢复、记录保留和关闭告警测试。

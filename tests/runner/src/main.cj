@@ -1,9 +1,9 @@
 package snailjob_test_runner
 
-import std.env.*
-import std.fs.*
-import std.process.*
-import std.time.*
+import std.env.{getProcessId, getStdOut, getVariable, getWorkingDirectory}
+import std.fs.{Directory, File, Path, canonicalize, copy, exists}
+import std.process.execute
+import std.time.DateTime
 
 /**
  * 从当前目录向上定位 SDK，测试入口既可由 cjpm 运行，也可直接运行构建产物。
@@ -12,8 +12,8 @@ func findProjectRoot(): Path {
     // current：由标准库规范化的当前工作目录，不依赖盘符或平台分隔符。
     var current = canonicalize(getWorkingDirectory())
     while (true) {
-        if (exists(current.toString() + "/src/client.cj") && exists(current.toString() + "/tests/main.cj") && exists(
-            current.toString() + "/vendor/h2c/cjpm.toml")) {
+        if (exists(current.toString() + "/src/snail_job_client.cj") && exists(current.toString() + "/tests/main.cj") &&
+            exists(current.toString() + "/vendor/h2c/cjpm.toml")) {
             return current
         }
         // parent：当前候选目录的父目录，根目录不再向上搜索。

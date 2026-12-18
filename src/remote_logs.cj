@@ -1,9 +1,9 @@
 package snailjob
 
-import std.collection.*
-import std.sync.*
-import std.time.*
-import stdx.encoding.json.*
+import std.collection.ArrayList
+import std.sync.Mutex
+import std.time.DateTime
+import stdx.encoding.json.{JsonArray, JsonInt, JsonString, JsonValue}
 
 /**
  * 远程日志队列条数和编码字节占用的采样结果。
@@ -157,9 +157,7 @@ class RemoteLogBuffer {
             return
         }
         try {
-            if (transport.call("/batch/server/report/log", JsonArray(batch)).data != "true") {
-                throw IllegalStateException("Server did not acknowledge remote logs")
-            }
+            uploadBatch(transport, JsonArray(batch))
             attempts = 0
             synchronized(mutex) {
                 entries.remove(0..batch.size)
@@ -173,6 +171,19 @@ class RemoteLogBuffer {
             telemetry.logReportFailures.fetchAdd(1)
             telemetry.signal("log_report_failed", "Remote log upload failed; queued entries retained")
             logger.log(ClientLogLevel.Error, "Remote logs retained for retry", detail: e.message)
+        }
+    }
+
+    /**
+     * 上传日志批次并要求明确确认，失败由上传循环保留队列并退避。
+     * @param transport 本次日志上传使用的 RPC 传输层。
+     * @param batch 从日志队列前缀复制出的批次。
+     * @throws IllegalStateException 服务端没有明确确认日志批次。
+     * @throws Exception RPC 调用或响应解码失败。
+     */
+    private func uploadBatch(transport: RpcTransport, batch: JsonArray): Unit {
+        if (transport.call("/batch/server/report/log", batch).data != "true") {
+            throw IllegalStateException("Server did not acknowledge remote logs")
         }
     }
 }

@@ -1,8 +1,8 @@
 package snailjob
 
-import std.collection.*
-import std.sync.*
-import std.time.*
+import std.collection.{ArrayList, HashMap}
+import std.sync.{AtomicBool, AtomicInt64, Mutex}
+import std.time.DateTime
 
 /**
  * 通过原子比较交换更新峰值，避免并发采样丢失较大值。

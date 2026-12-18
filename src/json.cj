@@ -1,8 +1,8 @@
 package snailjob
 
-import std.collection.*
-import std.convert.*
-import stdx.encoding.json.*
+import std.collection.HashMap
+import std.convert.Parsable
+import stdx.encoding.json.{JsonArray, JsonInt, JsonNull, JsonObject, JsonString, JsonValue}
 
 /**
  * 由字段元组构建 JSON 对象，供日志和协议统一编码。
@@ -12,7 +12,7 @@ func jsonObject(fields: Array<(String, JsonValue)>): JsonObject {
     // values：JSON 字段名称到值的构建映射。
     let values = HashMap<String, JsonValue>()
     // key：当前 JSON 对象成员的键。
-    // value：当前构造、读取或比较的 JSON 值。
+    // value：写入构建结果的字段值。
     for ((key, value) in fields) {
         values[key] = value
     }
@@ -21,7 +21,8 @@ func jsonObject(fields: Array<(String, JsonValue)>): JsonObject {
 
 /**
  * 要求输入是 JSON 对象，类型不匹配时抛出异常。
- * @param value 当前构造、读取或比较的 JSON 值。
+ * @param value 需要校验并转换为对象的 JSON 值。
+ * @throws IllegalArgumentException 输入 JSON 不是对象类型。
  */
 func objectValue(value: JsonValue): JsonObject {
     return (value as JsonObject) ?? throw IllegalArgumentException("Expected a JSON object")
@@ -29,9 +30,10 @@ func objectValue(value: JsonValue): JsonObject {
 
 /**
  * 读取字符串字段，缺失或 null 时使用默认值，其他类型拒绝。
- * @param value 当前构造、读取或比较的 JSON 值。
+ * @param value 包含待读取字段的 JSON 对象。
  * @param name 从 JSON 对象读取的目标字段名称。
  * @param fallback 字段缺失或值为 null 时使用的默认值。
+ * @throws IllegalArgumentException 字段既非字符串也非空值。
  */
 func textField(value: JsonObject, name: String, fallback!: String = ""): String {
     return match (value.get(name)) {
@@ -44,9 +46,10 @@ func textField(value: JsonObject, name: String, fallback!: String = ""): String 
 
 /**
  * 读取 64 位整数字段，兼容十进制字符串，缺失或 null 时用默认值。
- * @param value 当前构造、读取或比较的 JSON 值。
+ * @param value 包含待读取字段的 JSON 对象。
  * @param name 从 JSON 对象读取的目标字段名称。
  * @param fallback 字段缺失或值为 null 时使用的默认值。
+ * @throws IllegalArgumentException 字段不是整数、整数字符串或空值，或数值越界。
  */
 func numberField(value: JsonObject, name: String, fallback!: Int64 = 0): Int64 {
     return match (value.get(name)) {
@@ -73,7 +76,7 @@ func sameJson(left: JsonValue, right: JsonValue): Bool {
             return false
         }
         // key：当前 JSON 对象成员的键。
-        // value：当前构造、读取或比较的 JSON 值。
+        // value：左侧对象中待与右侧同名字段比较的值。
         for ((key, value) in a.getFields()) {
             // other：右侧对象中同名成员的 JSON 值。
             let other = b.get(key) ?? return false

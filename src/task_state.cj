@@ -1,8 +1,9 @@
 package snailjob
 
-import std.sync.*
-import std.time.*
-import stdx.encoding.json.*
+import std.sync.AtomicBool
+import std.sync.Mutex
+import std.time.DateTime
+import stdx.encoding.json.JsonObject
 
 /**
  * 单次调度执行状态。执行名额由运行时锁保护，结果投递字段由本对象锁保护。

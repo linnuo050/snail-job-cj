@@ -1,10 +1,10 @@
 package snailjob
 
-import std.env.*
-import std.sync.*
-import std.time.*
-import stdx.encoding.json.*
-import stdx.log.{Logger, LogRecord, LogLevel, Attr}
+import std.env.getStdErr
+import std.sync.Mutex
+import std.time.DateTime
+import stdx.encoding.json.{JsonInt, JsonString}
+import stdx.log.{Attr, Logger, LogLevel, LogRecord}
 
 /**
  * 日志严重程度，Off 表示关闭相应输出通道。
@@ -16,8 +16,9 @@ public enum ClientLogLevel {
     Trace | Debug | Info | Warn | Error | Off
 
     /**
-     * 按不区分大小写的名称解析日志枚举，未知名称直接拒绝。
-     * @param text 待解析的日志级别或输出格式名称。
+     * 按不区分大小写的名称解析日志级别，未知名称直接拒绝。
+     * @param text 待解析的日志级别名称。
+     * @throws IllegalArgumentException 输入不属于支持的日志级别名称。
      */
     public static func parse(text: String): ClientLogLevel {
         return match (text.toAsciiLower()) {
@@ -68,8 +69,9 @@ public enum ClientLogFormat {
     Text | Json
 
     /**
-     * 按不区分大小写的名称解析日志枚举，未知名称直接拒绝。
-     * @param text 待解析的日志级别或输出格式名称。
+     * 按不区分大小写的名称解析日志输出格式，未知名称直接拒绝。
+     * @param text 待解析的日志输出格式名称。
+     * @throws IllegalArgumentException 输入不属于支持的日志输出格式名称。
      */
     public static func parse(text: String): ClientLogFormat {
         return match (text.toAsciiLower()) {
@@ -93,7 +95,7 @@ public class ClientLogRecord {
     public let level: ClientLogLevel
     // logger：日志所属组件或业务执行器名称。
     public let logger: String
-    // message：需要过滤、脱敏和输出的日志消息。
+    // message：已经脱敏并按字节上限截断的日志消息。
     public let message: String
     // location：业务显式传入的逻辑位置，不自动读取调用栈。
     public let location: String
@@ -110,7 +112,7 @@ public class ClientLogRecord {
      * 记录生成时间，保存已脱敏的日志字段和任务身份。
      * @param level 日志严重程度。
      * @param logger 本条日志所属组件或业务执行器的名称字符串。
-     * @param message 需要过滤、脱敏和输出的日志消息。
+     * @param message 已经脱敏并按字节上限截断的日志消息。
      * @param location 业务显式传入的逻辑位置，不自动读取调用栈。
      * @param detail 日志异常详情或补充说明。
      * @param jobId 服务端任务标识，使用 64 位整数保持精度。
@@ -131,7 +133,7 @@ public class ClientLogRecord {
     }
 
     /**
-     * 将当前结构化记录编码为 JSON 文本。
+     * 将已脱敏的日志字段和任务身份编码为 JSON 文本。
      */
     public func toJsonString(): String {
         return jsonObject(
@@ -142,8 +144,8 @@ public class ClientLogRecord {
     }
 }
 
-// consoleLogMutex：标准错误流写入锁，避免并发日志相互穿插。
-let consoleLogMutex = Mutex()
+// CONSOLE_LOG_MUTEX：串行写入标准错误流，防止多客户端日志交错。
+private let CONSOLE_LOG_MUTEX = Mutex()
 
 /**
  * 统一进行日志级别过滤、敏感值脱敏、文本截断及本地输出。
@@ -193,7 +195,7 @@ class ClientLogger {
      * @param message 需要过滤、脱敏和输出的日志消息。
      * @param location 业务显式传入的逻辑位置，不自动读取调用栈。
      * @param detail 日志异常详情或补充说明。
-     * @param task 当前调度、执行或扫描的任务记录。
+     * @param task 可选的原始调度请求，用于附加任务身份；None 表示客户端级日志。
      */
     func record(level: ClientLogLevel, scope: String, message: String, location!: String = "", detail!: String = "",
         task!: ?DispatchRequest = None): ClientLogRecord {
@@ -241,7 +243,7 @@ class ClientLogger {
                         case Json => "{\"level\":\"ERROR\",\"logger\":\"snailjob\",\"message\":\"Local log sink failed\"}\n"
                         case Text => "SnailJob local log sink failed\n"
                     }
-                    synchronized(consoleLogMutex) {
+                    synchronized(CONSOLE_LOG_MUTEX) {
                         // output：本进程标准错误流。
                         let output = getStdErr()
                         output.write(fallback.toArray())
@@ -259,7 +261,7 @@ class ClientLogger {
             case Text => "${record.timestamp} ${record.level.name()} [${record.logger}] jobId=${record.jobId} batchId=${record.taskBatchId} taskId=${record.taskId} ${JsonString(record.message).toJsonString()} location=${JsonString(record.location).toJsonString()} detail=${JsonString(record.detail).toJsonString()}"
         }
         try {
-            synchronized(consoleLogMutex) {
+            synchronized(CONSOLE_LOG_MUTEX) {
                 // output：本进程标准错误流。
                 let output = getStdErr()
                 output.write((line + "\n").toArray())
@@ -300,11 +302,9 @@ class TransportLogBridge <: Logger {
     }
     /** 固定使用 WARN 级别并忽略外部修改，避免底层调试输出暴露凭据。 */
     public mut prop level: LogLevel {
-        // 读取当前属性值。
         get() {
             LogLevel.WARN
         }
-        // 保持固定日志阈值，忽略外部赋值。
         set(_) {
             ()
         }

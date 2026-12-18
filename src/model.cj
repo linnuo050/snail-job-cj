@@ -1,8 +1,8 @@
 package snailjob
 
-import std.sync.*
-import std.time.*
-import stdx.encoding.json.*
+import std.sync.AtomicBool
+import std.time.DateTime
+import stdx.encoding.json.{JsonInt, JsonNull, JsonObject, JsonString, JsonValue}
 
 /**
  * 业务执行返回值。业务成功标记、任务终态和 RPC 上传确认具有不同语义。
@@ -77,7 +77,7 @@ class DispatchRequest {
     let taskId: Int64
     // taskType：任务类型，1 集群、2 广播、3 静态分片。
     let taskType: Int64
-    // executorInfo：已注册的业务执行器名称。
+    // executorInfo：服务端指定的业务执行器名称。
     let executorInfo: String
     // parallelNum：服务端批次并发数，解析时至少归一为 1。
     let parallelNum: Int64
@@ -89,6 +89,7 @@ class DispatchRequest {
     /**
      * 解析任务身份、超时和并发字段，生成重试身份去重键，并拒绝缺失或非法字段。
      * @param raw 保留完整协议字段的原始 JSON 请求。
+     * @throws IllegalArgumentException 任务身份、执行器、超时或协议字段类型非法。
      */
     init(raw: JsonObject) {
         this.raw = raw
@@ -119,7 +120,7 @@ public class JobContext {
     public let taskBatchId: Int64
     // taskId：批次内的任务执行标识。
     public let taskId: Int64
-    // executorInfo：已注册的业务执行器名称。
+    // executorInfo：服务端指定的业务执行器名称。
     public let executorInfo: String
     // jobParams：服务端下发的业务参数，业务须检查 JSON 类型。
     public let jobParams: JsonValue
@@ -175,6 +176,7 @@ public class JobContext {
     }
     /**
      * 取消或超时时抛出异常，供业务在每个可中断步骤前调用。
+     * @throws IllegalStateException 任务已收到取消信号或达到执行截止时间。
      */
     public func checkCancellation(): Unit {
         if (isCancelled()) {

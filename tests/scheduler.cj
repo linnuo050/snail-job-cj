@@ -1,6 +1,6 @@
 package snailjob
 
-import std.sync.*
+import std.sync.AtomicInt64
 
 /**
  * 验证名额分配、等待顺序、批次约束及无队列模式。

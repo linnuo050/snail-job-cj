@@ -1,6 +1,6 @@
 package snailjob
 
-import std.collection.*
+import std.collection.{ArrayList, HashMap}
 
 /**
  * 单个任务的运行和排队名额，由运行时互斥锁保护。
@@ -68,7 +68,6 @@ class TaskScheduler {
     }
     /** 已接收且仍在等待执行的数量。 */
     prop queued: Int64 {
-        // 读取当前属性值。
         get() {
             queue.size
         }
@@ -78,6 +77,8 @@ class TaskScheduler {
      * 校验批次归属及并发一致性，有名额时立即预留，否则在容量预算内排队。
      * @param task 当前执行记录，持有请求、上下文及结果投递状态。
      * @return true 表示已预留名额可立即执行；false 表示已进入等待队列。
+     * @throws IllegalArgumentException 同批次的任务归属或并行度不一致。
+     * @throws IllegalStateException 等待队列已达到容量预算。
      */
     func admit(task: TaskExecution): Bool {
         // request：当前任务记录所持有的调度请求。
@@ -85,7 +86,11 @@ class TaskScheduler {
         // job：当前 jobId 的运行及等待名额统计。
         let job = jobs.get(request.jobId) ?? JobSlots()
         // batch：当前批次的归属、并发上限及名额统计。
-        let batch = batches.get(request.taskBatchId) ?? BatchSlots(request.jobId, request.parallelNum)
+        let batch = match (batches.get(request.taskBatchId)) {
+            // existing：同一在途批次已经固定的归属和并行度。
+            case Some(existing) => existing
+            case None => BatchSlots(request.jobId, request.parallelNum)
+        }
         if (batch.jobId != request.jobId || batch.parallelism != request.parallelNum) {
             throw IllegalArgumentException("Conflicting batch identity or parallelism")
         }
@@ -163,7 +168,11 @@ class TaskScheduler {
             let job = jobs[task.request.jobId]
             // batch：当前批次的归属、并发上限及名额统计。
             let batch = batches[task.request.taskBatchId]
-            if (task.terminal.load() || !canRun(job, batch)) {
+            if (task.terminal.load()) {
+                index++
+                continue
+            }
+            if (!canRun(job, batch)) {
                 index++
                 continue
             }

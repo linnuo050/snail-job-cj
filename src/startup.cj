@@ -30,6 +30,7 @@ class RpcRejectedException <: Exception {
  * @param stopped 检测客户端是否已请求关闭的回调。
  * @param operation 需要执行的首次心跳和执行器注册操作。
  * @param wait 可中断的重试等待回调。
+ * @throws IllegalStateException 启动被取消、被服务端拒绝或重试次数耗尽。
  */
 func retryStartup(config: ClientConfig, logger: ClientLogger, stopped: () -> Bool, operation: () -> Unit,
     wait: (Int64) -> Unit): Unit {
@@ -72,6 +73,7 @@ func retryStartup(config: ClientConfig, logger: ClientLogger, stopped: () -> Boo
  * 以短间隔检查关闭信号，使重试等待可被关闭操作打断。
  * @param seconds 可被关闭信号打断的固定重试等待秒数。
  * @param stopped 检测客户端是否已请求关闭的回调。
+ * @throws IllegalStateException 等待期间收到客户端关闭信号。
  */
 func waitStartupRetry(seconds: Int64, stopped: () -> Bool): Unit {
     for (_ in 0..(seconds * BACKGROUND_POLLS_PER_SECOND)) {

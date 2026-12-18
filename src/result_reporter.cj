@@ -1,5 +1,7 @@
 package snailjob
 
+import stdx.encoding.json.JsonObject
+
 /**
  * 独立于业务执行的结果投递器，失败只补报结果，不重新调用业务函数。
  *
@@ -38,9 +40,7 @@ class TaskResultReporter {
             // payload：本次已到投递时间、尚未确认的终态结果对象。
             if (let Some(payload) <- task.dueReport()) {
                 try {
-                    if (transport.call("/report/dispatch/result", payload).data != "true") {
-                        throw IllegalStateException("Server did not acknowledge task result")
-                    }
+                    uploadResult(payload)
                     task.acknowledge()
                     logger.write(
                         logger.record(ClientLogLevel.Info, "snailjob",
@@ -54,6 +54,18 @@ class TaskResultReporter {
                     logger.log(ClientLogLevel.Error, "Result report retained for retry", detail: e.message)
                 }
             }
+        }
+    }
+
+    /**
+     * 上传一条终态结果并校验确认，不在此处修改任务的确认状态。
+     * @param payload 已经冻结的终态结果报文。
+     * @throws IllegalStateException 服务端没有明确确认任务结果。
+     * @throws Exception RPC 调用或响应解码失败。
+     */
+    private func uploadResult(payload: JsonObject): Unit {
+        if (transport.call("/report/dispatch/result", payload).data != "true") {
+            throw IllegalStateException("Server did not acknowledge task result")
         }
     }
 }

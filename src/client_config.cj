@@ -1,7 +1,7 @@
 package snailjob
 
-import std.collection.*
-import stdx.encoding.json.*
+import std.collection.HashMap
+import stdx.encoding.json.{JsonObject, JsonString, JsonValue}
 
 /**
  * 客户端配置，构造客户端时校验并复制，原配置的后续修改不影响已构造实例。
@@ -11,21 +11,21 @@ import stdx.encoding.json.*
  */
 public class ClientConfig {
     // serverHost：服务端 gRPC 主机名或 IP，不包含协议前缀。
-    public var serverHost = "127.0.0.1"
+    public var serverHost: String = "127.0.0.1"
     // serverPort：服务端明文 gRPC 端口。
     public var serverPort: UInt16 = 17888
     // bindHost：本机回调监听地址。
-    public var bindHost = "127.0.0.1"
+    public var bindHost: String = "127.0.0.1"
     // advertiseHost：注册给服务端的回调地址，须能从服务端访问。
-    public var advertiseHost = "127.0.0.1"
+    public var advertiseHost: String = "127.0.0.1"
     // port：客户端回调监听端口。
     public var port: UInt16 = 17889
     // namespaceId：服务端命名空间唯一标识。
-    public var namespaceId = "764d604ec6fc45f68cd92514c40e9e1a"
+    public var namespaceId: String = "764d604ec6fc45f68cd92514c40e9e1a"
     // groupName：服务端任务分组名称。
-    public var groupName = "snail_job_demo_group"
+    public var groupName: String = "snail_job_demo_group"
     // token：分组认证凭据，不得记录或提交实际业务凭据。
-    public var token = "SJ_Wyz3dmsdbDOkDujOTSSoBjGQP1BMsVnj"
+    public var token: String = "SJ_Wyz3dmsdbDOkDujOTSSoBjGQP1BMsVnj"
     // heartbeatSeconds：心跳间隔，单位秒，允许 1..15。
     public var heartbeatSeconds: Int64 = 10
     // rpcTimeoutSeconds：单次 RPC 和握手超时，单位秒。
@@ -55,24 +55,23 @@ public class ClientConfig {
     // maxBufferedLogBytes：远程日志队列编码后的字节预算。
     public var maxBufferedLogBytes: Int64 = 8 * 1024 * 1024
     // labels：用于服务端路由筛选的自定义标签。
-    public var labels = HashMap<String, String>()
+    public var labels: HashMap<String, String> = HashMap<String, String>()
     // localLogEnabled：是否启用本地日志输出。
-    public var localLogEnabled = true
+    public var localLogEnabled: Bool = true
     // remoteLogEnabled：是否向服务端上传任务日志。
-    public var remoteLogEnabled = true
+    public var remoteLogEnabled: Bool = true
     // localLogLevel：本地输出的最低日志级别。
-    public var localLogLevel = ClientLogLevel.Info
+    public var localLogLevel: ClientLogLevel = ClientLogLevel.Info
     // remoteLogLevel：远程上传的最低日志级别。
-    public var remoteLogLevel = ClientLogLevel.Info
+    public var remoteLogLevel: ClientLogLevel = ClientLogLevel.Info
     // logFormat：默认本地输出格式，支持文本或 JSON。
-    public var logFormat = ClientLogFormat.Text
+    public var logFormat: ClientLogFormat = ClientLogFormat.Text
     // logIncludeLocation：是否保留业务显式传入的日志位置。
-    public var logIncludeLocation = false
+    public var logIncludeLocation: Bool = false
     // logRedactedValues：除 Token 外按字面匹配脱敏的敏感值集合。
-    public var logRedactedValues = Array<String>()
+    public var logRedactedValues: Array<String> = Array<String>()
     // maxLogMessageBytes：单个日志文本字段的最大 UTF-8 字节数。
     public var maxLogMessageBytes: Int64 = 16384
-    /** 接收已脱敏记录并替代默认控制台输出；回调须线程安全、快速返回。 */
     // localLogSink：已脱敏日志的业务输出回调，须线程安全且快速返回。
     public var localLogSink: ?(ClientLogRecord) -> Unit = None
 
@@ -143,7 +142,7 @@ public class ClientConfig {
         // values：合并自定义标签与固定保留标签的 JSON 字段映射。
         let values = HashMap<String, JsonValue>()
         // key：自定义标签的键，须满足长度和 ASCII 字符约束。
-        // value：自定义标签值或额外敏感值，须满足对应长度约束。
+        // value：待合并或校验的自定义标签值。
         for ((key, value) in labels) {
             values[key] = JsonString(value)
         }
@@ -154,12 +153,31 @@ public class ClientConfig {
 
     /**
      * 校验地址、间隔、容量、标签及日志参数，非法配置直接抛出异常。
+     * @throws IllegalArgumentException 必填字段、数值范围、标签或敏感值配置非法。
      */
     public func validate(): Unit {
+        validateRequiredFields()
+        validateLimits()
+        validateLabels()
+        validateRedactions()
+    }
+
+    /**
+     * 校验连接地址与认证身份的必填字段。
+     * @throws IllegalArgumentException 任一地址、命名空间、分组或 Token 为空。
+     */
+    private func validateRequiredFields(): Unit {
         if (serverHost.isEmpty() || bindHost.isEmpty() || advertiseHost.isEmpty() || namespaceId.isEmpty() ||
             groupName.isEmpty() || token.isEmpty()) {
             throw IllegalArgumentException("Host, namespace, group and token must not be empty")
         }
+    }
+
+    /**
+     * 校验通信、调度、日志预算和监控参数的数值范围。
+     * @throws IllegalArgumentException 端口为零，或间隔、并发、容量及日志预算超出允许范围。
+     */
+    private func validateLimits(): Unit {
         if (serverPort == 0 || port == 0 || heartbeatSeconds < 1 || heartbeatSeconds > MAX_HEARTBEAT_SECONDS ||
             rpcTimeoutSeconds < 1 || startupMaxAttempts < 1 || startupMaxAttempts > MAX_STARTUP_ATTEMPTS ||
             startupRetryIntervalSeconds < 1 || startupRetryIntervalSeconds > MAX_STARTUP_RETRY_SECONDS ||
@@ -174,11 +192,18 @@ public class ClientConfig {
             alertIntervalSeconds < 1 || resultBacklogAlertThreshold < 1 || resultBacklogAlertSeconds < 1) {
             throw IllegalArgumentException("Invalid scheduling or monitoring configuration")
         }
+    }
+
+    /**
+     * 校验标签数量、字符、保留值及编码后的大小。
+     * @throws IllegalArgumentException 标签数量、键值字符、保留值或编码后的大小不满足限制。
+     */
+    private func validateLabels(): Unit {
         if (labels.size > MAX_CUSTOM_LABELS) {
             throw IllegalArgumentException("At most 30 custom labels are allowed")
         }
         // key：自定义标签的键，须满足长度和 ASCII 字符约束。
-        // value：自定义标签值或额外敏感值，须满足对应长度约束。
+        // value：待合并或校验的自定义标签值。
         for ((key, value) in labels) {
             if (key.isEmpty() || key.size > MAX_LABEL_KEY_BYTES) {
                 throw IllegalArgumentException("Invalid label key length")
@@ -204,10 +229,17 @@ public class ClientConfig {
         if (effectiveLabels().size > MAX_LABEL_JSON_BYTES) {
             throw IllegalArgumentException("Encoded labels exceed the server's 512-byte budget")
         }
+    }
+
+    /**
+     * 校验显式敏感值的条数及单项字节数。
+     * @throws IllegalArgumentException 额外敏感值数量过多，或单项为空或超过字节上限。
+     */
+    private func validateRedactions(): Unit {
         if (logRedactedValues.size > MAX_LOG_REDACTION_VALUES) {
             throw IllegalArgumentException("At most 32 log redaction values are allowed")
         }
-        // value：自定义标签值或额外敏感值，须满足对应长度约束。
+        // value：待校验的额外敏感值，按 UTF-8 字节数限制长度。
         for (value in logRedactedValues) {
             if (value.isEmpty() || value.size > MAX_REDACTION_VALUE_BYTES) {
                 throw IllegalArgumentException("Invalid log redaction value length")

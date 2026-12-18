@@ -1,7 +1,7 @@
 package basic
 
-import snailjob.*
-import std.collection.*
+import snailjob.{ClientConfig, ClientLogFormat, ClientLogLevel, SnailJobClient}
+import std.collection.HashMap
 
 /**
  * SnailJob 2.0.2 仓颉客户端接入示例。

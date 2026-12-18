@@ -1,7 +1,7 @@
 package snailjob
 
-import std.time.*
-import stdx.encoding.json.*
+import std.time.DateTime
+import stdx.encoding.json.{JsonInt, JsonString, JsonValue}
 
 /**
  * 不可变指标快照，各组件分别采样，跨组件瞬时值可能存在采样时差。
@@ -114,7 +114,7 @@ public class ClientMetrics {
     }
 
     /**
-     * 将当前结构化记录编码为 JSON 文本。
+     * 将累计计数、瞬时指标和采样时间编码为 JSON 文本。
      */
     public func toJsonString(): String {
         return jsonObject(
@@ -192,7 +192,7 @@ public class ClientAlert {
     }
 
     /**
-     * 将当前结构化记录编码为 JSON 文本。
+     * 将告警码、说明及关联指标快照编码为 JSON 文本。
      */
     public func toJsonString(): String {
         return jsonObject(

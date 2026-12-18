@@ -319,14 +319,14 @@ tests/               仓颉原生测试及标准工具链测试入口
 
 | 文件 | 职责 |
 |---|---|
-| `client.cj` | 公共 API、RPC 入口、启动关闭和控制面心跳 |
+| `snail_job_client.cj` | 公共 API、RPC 入口、启动关闭和控制面心跳 |
 | `runtime.cj` | 任务接收、执行、停止超时、状态保留和后台任务协调 |
 | `scheduler.cj` | 实例／任务／批次名额及有界等待队列 |
 | `task_state.cj` | 单次执行状态和结果投递状态同步 |
 | `result_reporter.cj` | 结果确认与退避补报 |
 | `remote_logs.cj` | 日志缓冲预算、批量投递与失败保留 |
 | `metrics.cj`、`telemetry.cj` | 不可变指标、导出、告警合并限频和回调隔离 |
-| `model.cj`、`config.cj` | 业务上下文、协议请求模型及配置 |
+| `model.cj`、`client_config.cj` | 业务上下文、协议请求模型及配置 |
 | `logging.cj`、`startup.cj` | 本地日志适配和启动重试 |
 | `constants.cj`、`wire_constants.cj` | 包内协议状态、运行预算、配置边界及 protobuf wire 常量 |
 | `protocol.cj`、`json.cj`、`transport.cj` | 编解码、JSON 辅助和连接复用 |

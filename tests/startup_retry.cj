@@ -1,7 +1,7 @@
 package snailjob
 
-import std.collection.*
-import std.sync.*
+import std.collection.ArrayList
+import std.sync.{AtomicBool, AtomicInt64}
 
 /**
  * 验证启动尝试次数、失败分类、取消等待和错误信息脱敏。

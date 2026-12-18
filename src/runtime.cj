@@ -1,9 +1,9 @@
 package snailjob
 
-import std.collection.*
-import std.sync.*
-import std.time.*
-import stdx.encoding.json.*
+import std.collection.{ArrayList, HashMap}
+import std.sync.{AtomicBool, Mutex}
+import std.time.DateTime
+import stdx.encoding.json.{JsonBool, JsonInt, JsonObject, JsonString, JsonValue}
 
 /**
  * 管理任务接收、调度、执行和终态记录。共享状态由运行时锁保护，业务回调在锁外调用。
@@ -60,9 +60,10 @@ class TaskRuntime {
         reporter = TaskResultReporter(transport, logger, telemetry)
     }
     /**
-     * 注册非空且唯一的业务执行器，客户端启动后不可再注册。
-     * @param name 已注册的业务执行器名称。
+     * 注册非空且唯一的业务执行器；由公共客户端保证在启动前调用。
+     * @param name 待注册的业务执行器名称。
      * @param handler 与执行器名称关联的业务处理函数。
+     * @throws IllegalArgumentException 执行器名称为空或已经注册。
      */
     func register(name: String, handler: JobHandler): Unit {
         synchronized(mutex) {
@@ -115,25 +116,11 @@ class TaskRuntime {
      * 在锁内校验容量、去重和预留名额，离开锁后再启动业务。
      * @param request 服务端下发且已解析身份的调度请求。
      * @return 接收或识别到同身份重复调度时返回 true；拒绝时抛出异常。
+     * @throws IllegalArgumentException 调度身份冲突、执行器未知或任务类型不受支持。
+     * @throws IllegalStateException 客户端尚未就绪、正在关闭或容量预算耗尽。
      */
     private func admit(request: DispatchRequest): Bool {
-        if (!accepting.load()) {
-            throw IllegalStateException("Client is not ready for dispatch")
-        }
-        if (textField(request.raw, "namespaceId") != config.namespaceId || textField(request.raw, "groupName") != config
-            .groupName) {
-            throw IllegalArgumentException("Namespace or group mismatch")
-        }
-        if (numberField(request.raw, "executorType") != EXECUTOR_TYPE_GO) {
-            throw IllegalArgumentException("Select executor type Go (3) for this Cangjie client")
-        }
-        if (request.taskType < TASK_TYPE_CLUSTER || request.taskType > TASK_TYPE_STATIC_SHARDING) {
-            throw IllegalArgumentException("Only cluster, broadcast and static sharding tasks are supported")
-        }
-        // 当前版本未实现工作流上下文和结果语义，明确拒绝此类调度。
-        if (numberField(request.raw, "workflowTaskBatchId") > 0) {
-            throw IllegalArgumentException("Workflow execution is not supported in this release")
-        }
+        validateDispatch(request)
         // launch：离开运行时锁后需要启动的任务记录。
         var launch: ?TaskExecution = None
         synchronized(mutex) {
@@ -175,6 +162,32 @@ class TaskRuntime {
         }
         return true
     }
+
+    /**
+     * 校验客户端就绪状态及服务端调度的身份、执行器类型和任务类型。
+     * @param request 已经解析任务身份的调度请求。
+     * @throws IllegalStateException 客户端尚未就绪。
+     * @throws IllegalArgumentException 分组身份、执行器类型或任务类型不受支持。
+     */
+    private func validateDispatch(request: DispatchRequest): Unit {
+        if (!accepting.load()) {
+            throw IllegalStateException("Client is not ready for dispatch")
+        }
+        if (textField(request.raw, "namespaceId") != config.namespaceId || textField(request.raw, "groupName") != config
+            .groupName) {
+            throw IllegalArgumentException("Namespace or group mismatch")
+        }
+        if (numberField(request.raw, "executorType") != EXECUTOR_TYPE_GO) {
+            throw IllegalArgumentException("Select executor type Go (3) for this Cangjie client")
+        }
+        if (request.taskType < TASK_TYPE_CLUSTER || request.taskType > TASK_TYPE_STATIC_SHARDING) {
+            throw IllegalArgumentException("Only cluster, broadcast and static sharding tasks are supported")
+        }
+        // 当前版本未实现工作流上下文和结果语义，明确拒绝此类调度。
+        if (numberField(request.raw, "workflowTaskBatchId") > 0) {
+            throw IllegalArgumentException("Workflow execution is not supported in this release")
+        }
+    }
     /**
      * 启动已预留名额的任务，线程创建失败时提交失败结果并释放名额。
      * @param selected 已取得执行名额、待在锁外启动的任务集合。
@@ -193,7 +206,7 @@ class TaskRuntime {
                 spawn {execute(task)}
                 ()
             } catch (e: Exception) {
-                // e：当前捕获的异常，记录前须经过脱敏。
+                // e：工作线程创建异常；任务结果仅使用固定说明，不传播异常详情。
                 finish(task, ExecuteResult.failure("Failed to launch task worker"), TASK_STATUS_FAILURE)
                 task.workerExited.store(true)
                 pending.add(all: release(task))
@@ -251,19 +264,8 @@ class TaskRuntime {
      * @param status 本次候选终态，3 成功、4 失败、5 停止。
      */
     private func finish(task: TaskExecution, result: ExecuteResult, status: Int64): Unit {
-        // 先序列化再提交终态，将非法或超大结果转为可上报失败，避免任务卡住。
-        // frozenResult：冻结后的可上报结果，隔离业务返回值的后续修改。
-        let frozenResult = try {
-            // encoded：用于长度校验或构造副本的序列化 JSON。
-            let encoded = result.toJson().toJsonString()
-            if (encoded.size > MAX_RESULT_BYTES) {
-                ExecuteResult.failure("Execution result exceeded 2 MiB").toJson()
-            } else {
-                objectValue(JsonValue.fromStr(encoded))
-            }
-        } catch (_: Exception) {
-            ExecuteResult.failure("Execution result could not be serialized").toJson()
-        }
+        // frozenResult：已经序列化并隔离可变引用的业务结果。
+        let frozenResult = freezeResult(result)
         // finalStatus：最终任务状态，3 成功、4 失败、5 停止。
         let finalStatus = if (status == TASK_STATUS_STOPPED) {
             TASK_STATUS_STOPPED
@@ -274,15 +276,8 @@ class TaskRuntime {
                 TASK_STATUS_FAILURE
             }
         }
-        // raw：当前任务最初接收的完整调度对象。
-        let raw = task.request.raw
-        // report：待上传的任务身份、最终状态及执行结果。
-        let report = jsonObject(
-            [("jobId", JsonInt(task.request.jobId)), ("taskBatchId", JsonInt(task.request.taskBatchId)),
-                ("taskId", JsonInt(task.request.taskId)), ("groupName", JsonString(config.groupName)),
-                ("taskType", JsonInt(task.request.taskType)), ("taskStatus", JsonInt(finalStatus)),
-                ("executeResult", frozenResult), ("retryScene", raw.get("retryScene") ?? JsonInt(0)),
-                ("retryStatus", raw.get("retryStatus") ?? JsonBool(false)), ("wfContext", JsonString("{}"))])
+        // report：本次候选终态对应的服务端结果报文。
+        let report = buildResultReport(task, frozenResult, finalStatus)
         if (!task.complete(report)) {
             return
         }
@@ -309,9 +304,45 @@ class TaskRuntime {
             "ERROR"
         }, textField(frozenResult, "message"))
     }
+
+    /**
+     * 冻结业务结果；序列化失败或超过大小预算时转换为可上报的失败结果。
+     * @param result 业务函数返回的结果。
+     */
+    private func freezeResult(result: ExecuteResult): JsonObject {
+        return try {
+            // encoded：用于长度校验或构造副本的序列化 JSON。
+            let encoded = result.toJson().toJsonString()
+            if (encoded.size > MAX_RESULT_BYTES) {
+                ExecuteResult.failure("Execution result exceeded 2 MiB").toJson()
+            } else {
+                objectValue(JsonValue.fromStr(encoded))
+            }
+        } catch (_: Exception) {
+            ExecuteResult.failure("Execution result could not be serialized").toJson()
+        }
+    }
+
+    /**
+     * 根据原始调度身份和候选终态构建服务端结果报文。
+     * @param task 保留原始调度身份的任务记录。
+     * @param frozenResult 已经冻结的业务结果对象。
+     * @param finalStatus 本次候选任务终态。
+     */
+    private func buildResultReport(task: TaskExecution, frozenResult: JsonObject, finalStatus: Int64): JsonObject {
+        // raw：当前任务最初接收的完整调度对象。
+        let raw = task.request.raw
+        return jsonObject(
+            [("jobId", JsonInt(task.request.jobId)), ("taskBatchId", JsonInt(task.request.taskBatchId)),
+                ("taskId", JsonInt(task.request.taskId)), ("groupName", JsonString(config.groupName)),
+                ("taskType", JsonInt(task.request.taskType)), ("taskStatus", JsonInt(finalStatus)),
+                ("executeResult", frozenResult), ("retryScene", raw.get("retryScene") ?? JsonInt(0)),
+                ("retryStatus", raw.get("retryStatus") ?? JsonBool(false)), ("wfContext", JsonString("{}"))])
+    }
     /**
      * 对指定批次发出协作式取消并提交停止终态，不强制终止业务线程。
      * @param argument 从 RPC 参数数组取出的首个对象。
+     * @throws IllegalArgumentException 停止指令的分组或批次身份非法。
      */
     func stopBatch(argument: JsonObject): Unit {
         if (textField(argument, "groupName") != config.groupName) {

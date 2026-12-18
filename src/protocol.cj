@@ -1,13 +1,7 @@
-/**
- * SnailJob protobuf 消息及 gRPC 帧编解码，包含消息大小限制和方法路径常量。
- *
- * @author hzf01
- * @date 2026-12-18
- */
 package snailjob
 
-import std.collection.*
-import std.io.*
+import std.collection.{ArrayList, HashMap}
+import std.io.InputStream
 
 // MAX_RPC_BYTES：单条 protobuf 消息上限 4 MiB，不包含 5 字节 gRPC 帧头。
 const MAX_RPC_BYTES: Int64 = 4 * 1024 * 1024
@@ -124,6 +118,7 @@ class ProtoReader {
     /**
      * 校验消息不超过 4 MiB，并以首字节为读取起点保存输入。
      * @param buffer 只读 protobuf 消息字节，游标在 offset 中单独维护。
+     * @throws IllegalArgumentException 输入消息超过协议大小上限。
      */
     init(buffer: Array<UInt8>) {
         if (buffer.size > MAX_RPC_BYTES) {
@@ -140,6 +135,7 @@ class ProtoReader {
     }
     /**
      * 解码无符号 64 位变长整数，检查消息截断和超过 64 位的溢出。
+     * @throws IllegalArgumentException 变长整数被截断、溢出或编码非法。
      */
     func varint(): UInt64 {
         // value：当前已累积解码的无符号 64 位整数。
@@ -167,6 +163,7 @@ class ProtoReader {
 
     /**
      * 解码字段长度，检查剩余缓冲区后读取并推进游标。
+     * @throws IllegalArgumentException 长度前缀非法或字段内容被截断。
      */
     func bytes(): Array<UInt8> {
         // count：从长度前缀解析的字段字节数，读取前校验边界。
@@ -189,6 +186,7 @@ class ProtoReader {
     /**
      * 按 wire type 跳过未知字段，不支持的类型直接拒绝。
      * @param wire protobuf 字段的 wire type。
+     * @throws IllegalArgumentException wire type 不受支持或输入内容被截断。
      */
     func skip(wire: UInt64): Unit {
         // 使用条件匹配引用常量，避免常量名被解释为新的绑定变量。
@@ -208,6 +206,7 @@ class ProtoReader {
     /**
      * 带边界校验地移动游标，避免固定长度字段越界。
      * @param count 需要跳过的固定长度字段字节数。
+     * @throws IllegalArgumentException 跳过的定长字段超出输入边界。
      */
     private func advance(count: Int64): Unit {
         if (count > buffer.size - offset) {
@@ -245,6 +244,7 @@ func encodeRequest(request: RpcRequest): Array<UInt8> {
 /**
  * 解码请求并跳过未知字段，缺少业务路径时拒绝请求。
  * @param bytes 待解析的 protobuf 原始字节。
+ * @throws IllegalArgumentException 请求字段编码非法或缺少业务路径。
  */
 func decodeRequest(bytes: Array<UInt8>): RpcRequest {
     // request：待编码或正在填充字段的 RPC 请求。
@@ -342,6 +342,7 @@ func decodeResponse(bytes: Array<UInt8>): RpcResponse {
 /**
  * 为未压缩 protobuf 消息添加 5 字节 gRPC 帧头，并限制长度。
  * @param message 待封装为单条未压缩 gRPC 帧的 protobuf 消息体。
+ * @throws IllegalArgumentException 待封装消息超过大小上限。
  */
 func grpcFrame(message: Array<UInt8>): Array<UInt8> {
     if (message.size > MAX_RPC_BYTES) {
@@ -362,6 +363,8 @@ func grpcFrame(message: Array<UInt8>): Array<UInt8> {
  * 有界读取单条 unary gRPC 帧，拒绝压缩、长度错误和额外帧。
  * @param stream 需要有界读取的 RPC 输入流。
  * @return 去除 5 字节 gRPC 帧头后的单条 protobuf 消息体。
+ * @throws IllegalArgumentException 消息超限、被压缩、缺少帧头或帧长度不匹配。
+ * @throws Exception 底层输入流读取失败。
  */
 func readRpcBody(stream: InputStream): Array<UInt8> {
     // bytes：分块读取后累积的 gRPC 帧字节，包含 5 字节帧头。

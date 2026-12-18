@@ -1,7 +1,7 @@
 package basic
 
-import snailjob.*
-import stdx.encoding.json.*
+import snailjob.{ExecuteResult, JobContext, SnailJobClient}
+import stdx.encoding.json.{JsonNull, JsonObject, JsonString}
 
 /**
  * 注册普通、失败、慢任务和日志示例执行器。

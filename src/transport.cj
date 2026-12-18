@@ -1,10 +1,10 @@
 package snailjob
 
-import snailjob_h2c.*
-import std.collection.*
-import std.sync.*
-import std.net.*
-import stdx.encoding.json.*
+import snailjob_h2c.{Client, ClientBuilder, HttpRequestBuilder, Protocol}
+import std.collection.HashMap
+import std.net.TcpSocket
+import std.sync.{AtomicBool, AtomicInt64, Mutex}
+import stdx.encoding.json.{JsonArray, JsonValue}
 
 /**
  * 串行复用一条 HTTP/2 连接的通道。失败 RPC 不透明重放，由调用方决定是否重试。
@@ -86,8 +86,11 @@ class RpcLane {
     }
 
     /**
-     * 发送 RPC 并校验 HTTP、gRPC、关联标识及应用响应状态。
+     * 在通道锁内复用会话发送请求，并校验协议及应用响应状态。
      * @param request 待发送且带关联标识的 RPC 请求。
+     * @throws IllegalStateException 通道已关闭，或响应状态及关联标识非法。
+     * @throws RpcRejectedException 服务端应用、认证或权限明确拒绝请求。
+     * @throws Exception 底层通信或消息编解码失败。
      */
     func call(request: RpcRequest): RpcResponse {
         if (closed.load()) {
@@ -98,52 +101,10 @@ class RpcLane {
                 throw IllegalStateException("RPC transport is closed")
             }
             // session：本次 RPC 独占使用的可复用 HTTP/2 会话。
-            let session = match (client) {
-                // value：当前存在或刚创建的 HTTP/2 客户端会话。
-                case Some(value) => value
-                case None =>
-                    // value：当前存在或刚创建的 HTTP/2 客户端会话。
-                    let value = connect()
-                    client = value
-                    value
-            }
+            let session = currentSession()
             // response：已经通过协议及应用状态校验的 RPC 响应。
             let response = try {
-                // httpRequest：封装 gRPC 帧和协议头的 HTTP/2 请求。
-                let httpRequest = HttpRequestBuilder()
-                    .url("http://${config.serverHost}:${config.serverPort}${GRPC_METHOD}")
-                    .version(HTTP2_0)
-                    .post()
-                    .header("content-type", "application/grpc")
-                    .header("te", "trailers")
-                    .header("grpc-timeout", "${config.rpcTimeoutSeconds}S")
-                    .body(grpcFrame(encodeRequest(request)))
-                    .build()
-                // httpResponse：HTTP/2 响应，读取后还须检查 gRPC 尾部状态。
-                let httpResponse = session.send(httpRequest)
-                if (httpResponse.status == HTTP_STATUS_UNAUTHORIZED || httpResponse.status == HTTP_STATUS_FORBIDDEN) {
-                    throw RpcRejectedException("RPC HTTP status ${httpResponse.status}")
-                }
-                if (httpResponse.status != HTTP_STATUS_OK) {
-                    throw IllegalStateException("RPC HTTP status ${httpResponse.status}")
-                }
-                // data：从响应流中有界读取并去掉 gRPC 帧头的 protobuf 字节。
-                let data = readRpcBody(httpResponse.body)
-                // status：响应头或尾部携带的 gRPC 状态码字符串。
-                let status = httpResponse.trailers.getFirst("grpc-status") ??
-                    httpResponse.headers.getFirst("grpc-status") ?? "missing"
-                if (status == GRPC_STATUS_PERMISSION_DENIED || status == GRPC_STATUS_UNAUTHENTICATED) {
-                    throw RpcRejectedException("gRPC status ${status}")
-                }
-                if (status != GRPC_STATUS_OK) {
-                    throw IllegalStateException("gRPC status ${status}")
-                }
-                // decoded：解码后待校验关联标识的 RPC 响应。
-                let decoded = decodeResponse(data)
-                if (decoded.reqId != request.reqId) {
-                    throw IllegalStateException("RPC request ID mismatch")
-                }
-                decoded
+                send(session, request)
             } catch (e: Exception) {
                 // e：当前捕获的异常，记录前须经过脱敏。
                 // 丢弃失败或未完整消费的会话，防止影响下一次请求。
@@ -164,7 +125,69 @@ class RpcLane {
     }
 
     /**
-     * 禁止后续请求，等待当前通道调用退出后关闭复用连接。
+     * 取得或创建复用会话；调用方必须持有通道互斥锁。
+     * @throws Exception HTTP/2 会话无法完成初始化。
+     */
+    private func currentSession(): Client {
+        return match (client) {
+            // value：当前存在或刚创建的 HTTP/2 客户端会话。
+            case Some(value) => value
+            case None =>
+                // value：当前存在或刚创建的 HTTP/2 客户端会话。
+                let value = connect()
+                client = value
+                value
+        }
+    }
+
+    /**
+     * 发送一条 unary 请求并校验 HTTP、gRPC 及关联标识；调用方持有通道互斥锁。
+     * @param session 本次 RPC 独占使用的复用会话。
+     * @param request 待编码发送的请求。
+     * @throws RpcRejectedException 服务端返回认证或权限拒绝。
+     * @throws IllegalStateException HTTP、gRPC 或关联标识校验失败。
+     * @throws Exception 底层连接、消息读写或编解码失败。
+     */
+    private func send(session: Client, request: RpcRequest): RpcResponse {
+        // httpRequest：封装 gRPC 帧和协议头的 HTTP/2 请求。
+        let httpRequest = HttpRequestBuilder()
+            .url("http://${config.serverHost}:${config.serverPort}${GRPC_METHOD}")
+            .version(Protocol.HTTP2_0)
+            .post()
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .header("grpc-timeout", "${config.rpcTimeoutSeconds}S")
+            .body(grpcFrame(encodeRequest(request)))
+            .build()
+        // httpResponse：HTTP/2 响应，读取后还须检查 gRPC 尾部状态。
+        let httpResponse = session.send(httpRequest)
+        if (httpResponse.status == HTTP_STATUS_UNAUTHORIZED || httpResponse.status == HTTP_STATUS_FORBIDDEN) {
+            throw RpcRejectedException("RPC HTTP status ${httpResponse.status}")
+        }
+        if (httpResponse.status != HTTP_STATUS_OK) {
+            throw IllegalStateException("RPC HTTP status ${httpResponse.status}")
+        }
+        // data：从响应流中有界读取并去掉 gRPC 帧头的 protobuf 字节。
+        let data = readRpcBody(httpResponse.body)
+        // status：响应头或尾部携带的 gRPC 状态码字符串。
+        let status = httpResponse.trailers.getFirst("grpc-status") ?? httpResponse.headers.getFirst("grpc-status") ??
+            "missing"
+        if (status == GRPC_STATUS_PERMISSION_DENIED || status == GRPC_STATUS_UNAUTHENTICATED) {
+            throw RpcRejectedException("gRPC status ${status}")
+        }
+        if (status != GRPC_STATUS_OK) {
+            throw IllegalStateException("gRPC status ${status}")
+        }
+        // decoded：解码后待校验关联标识的 RPC 响应。
+        let decoded = decodeResponse(data)
+        if (decoded.reqId != request.reqId) {
+            throw IllegalStateException("RPC request ID mismatch")
+        }
+        return decoded
+    }
+
+    /**
+     * 关闭本通道，等待当前调用结束后释放复用会话。
      */
     func close(): Unit {
         closed.store(true)
@@ -223,7 +246,7 @@ class RpcTransport {
     }
 
     /**
-     * 发送 RPC 并校验 HTTP、gRPC、关联标识及应用响应状态。
+     * 分配请求标识、封装元数据并选择控制或数据通道。
      * @param uri 心跳、注册、结果或日志的 SnailJob 业务路径。
      * @param payload 当前 RPC 的单个 JSON 参数，发送时包装为数组。
      */
@@ -257,7 +280,7 @@ class RpcTransport {
         return response
     }
     /**
-     * 禁止后续请求，等待当前通道调用退出后关闭复用连接。
+     * 依次关闭控制和数据通道，等待各通道当前调用结束。
      */
     func close(): Unit {
         control.close()

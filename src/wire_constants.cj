@@ -6,7 +6,6 @@
  */
 package snailjob
 
-// protobuf wire 编码及 SnailJob 消息字段，均为包内编译期常量。
 // 字段标记低 3 位用于表示 wire type。
 const PROTOBUF_WIRE_BITS: UInt64 = 3
 // 从字段标记提取 wire type 的低位掩码。

@@ -1,0 +1,6 @@
+[package]
+name = "snailjob_test_runner"
+version = "0.1.0"
+cjc-version = "1.0.5"
+output-type = "executable"
+description = "Portable native test entry for snail-job-cj"

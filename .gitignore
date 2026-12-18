@@ -1,0 +1,21 @@
+# cjpm 与测试构建产物，适用于各级包目录
+target/
+
+# 本地配置与日志
+/.local/
+*.log
+
+# 本地 IDE 配置及仓颉语言服务缓存
+.idea/
+.vscode/
+.cache/
+
+# 编辑器临时文件
+*.swp
+*.swo
+*~
+
+# 操作系统生成文件
+.DS_Store
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,16 @@
+[package]
+name = "snailjob_h2c"
+version = "0.1.0"
+cjc-version = "1.0.5"
+output-type = "static"
+compile-option = "-Woff unused -Woff deprecated"
+
+[target.x86_64-w64-mingw32.bin-dependencies]
+path-option = ["${CANGJIE_STDX_PATH}"]
+
+# stdx 必须与本次编译的操作系统和架构一致，目录由开发环境提供。
+[target.x86_64-unknown-linux-gnu.bin-dependencies]
+path-option = ["${CANGJIE_STDX_PATH}"]
+
+[target.aarch64-unknown-linux-gnu.bin-dependencies]
+path-option = ["${CANGJIE_STDX_PATH}"]

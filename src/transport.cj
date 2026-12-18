@@ -1,0 +1,256 @@
+package snailjob
+
+import snailjob_h2c.*
+import std.collection.*
+import std.sync.*
+import std.net.*
+import stdx.encoding.json.*
+
+/** 串行复用一条 HTTP/2 连接的通道。失败 RPC 不透明重放，由调用方决定是否重试。 */
+class RpcLane {
+    // config：客户端配置，构造客户端时复制为独立快照。
+    private let config: ClientConfig
+    // logger：负责日志过滤、脱敏和本地输出的适配器。
+    private let logger: ClientLogger
+    // name：当前复用连接通道的标识，用于区分 control 和 data。
+    private let name: String
+    // telemetry：任务、通信及告警的监控计数器。
+    private let telemetry: ?ClientTelemetry
+    // connected：本通道是否曾成功建连，用于区分首次连接和重连。
+    private let connected = AtomicBool(false)
+    // mutex：串行保护单通道 RPC、连接创建与关闭，避免复用会话交叉消费响应。
+    private let mutex = Mutex()
+    // closed：传输关闭标记，禁止关闭后再次发起请求。
+    private let closed = AtomicBool(false)
+    // client：通道当前复用的 HTTP/2 客户端会话。
+    private var client: ?Client = None
+
+    /**
+     * 保存复用通道依赖及名称，首次调用时才建立连接。
+     * @param config 客户端配置，构造客户端时复制为独立快照。
+     * @param logger 负责日志过滤、脱敏和本地输出的适配器。
+     * @param name 当前复用连接通道的标识，用于区分 control 和 data。
+     * @param telemetry 任务、通信及告警的监控计数器。
+     */
+    init(config: ClientConfig, logger: ClientLogger, name: String, telemetry!: ?ClientTelemetry = None) {
+        this.config = config
+        this.logger = logger
+        this.name = name
+        this.telemetry = telemetry
+    }
+
+    /**
+     * 建立禁用代理、重定向及推送的 h2c 会话，设置握手与读写超时。
+     */
+    private func connect(): Client {
+        return ClientBuilder()
+            .noProxy()
+            .autoRedirect(false)
+            .enablePush(false)
+            .logger(TransportLogBridge(logger))
+            .connector(
+                {
+                    // address：HTTP/2 连接器提供的目标套接字地址。
+                    address =>
+                        // socket：连接服务端 gRPC 端口的 TCP 客户端套接字。
+                        let socket = TcpSocket(address)
+                        try {
+                            socket.connect(timeout: Duration.second * config.rpcTimeoutSeconds)
+                            // monitor：可选监控计数器，仅在存在时记录通信事件。
+                            if (let Some(monitor) <- telemetry) {
+                                monitor.rpcConnections.fetchAdd(1)
+                                if (!connected.compareAndSwap(false, true)) {
+                                    monitor.rpcReconnects.fetchAdd(1)
+                                }
+                            }
+                            logger.log(ClientLogLevel.Debug, "RPC TCP connected (${name})", scope: "snailjob.transport")
+                            // 同时限制 HTTP/2 前言握手时长，握手后由各条流的计时器控制单次 RPC。
+                            socket.readTimeout = Duration.second * config.rpcTimeoutSeconds
+                            socket.writeTimeout = Duration.second * config.rpcTimeoutSeconds
+                            socket
+                        } catch (e: Exception) {
+                            // e：当前捕获的异常，记录前须经过脱敏。
+                            socket.close()
+                            throw e
+                        }
+                }
+            )
+            .readTimeout(Duration.second * config.rpcTimeoutSeconds)
+            .writeTimeout(Duration.second * config.rpcTimeoutSeconds)
+            .build()
+    }
+
+    /**
+     * 发送 RPC 并校验 HTTP、gRPC、关联标识及应用响应状态。
+     * @param request 待发送且带关联标识的 RPC 请求。
+     */
+    func call(request: RpcRequest): RpcResponse {
+        if (closed.load()) {
+            throw IllegalStateException("RPC transport is closed")
+        }
+        synchronized(mutex) {
+            if (closed.load()) {
+                throw IllegalStateException("RPC transport is closed")
+            }
+            // session：本次 RPC 独占使用的可复用 HTTP/2 会话。
+            let session = match (client) {
+                // value：当前存在或刚创建的 HTTP/2 客户端会话。
+                case Some(value) => value
+                case None =>
+                    // value：当前存在或刚创建的 HTTP/2 客户端会话。
+                    let value = connect()
+                    client = value
+                    value
+            }
+            // response：已经通过协议及应用状态校验的 RPC 响应。
+            let response = try {
+                // httpRequest：封装 gRPC 帧和协议头的 HTTP/2 请求。
+                let httpRequest = HttpRequestBuilder()
+                    .url("http://${config.serverHost}:${config.serverPort}${GRPC_METHOD}")
+                    .version(HTTP2_0)
+                    .post()
+                    .header("content-type", "application/grpc")
+                    .header("te", "trailers")
+                    .header("grpc-timeout", "${config.rpcTimeoutSeconds}S")
+                    .body(grpcFrame(encodeRequest(request)))
+                    .build()
+                // httpResponse：HTTP/2 响应，读取后还须检查 gRPC 尾部状态。
+                let httpResponse = session.send(httpRequest)
+                if (httpResponse.status == HTTP_STATUS_UNAUTHORIZED || httpResponse.status == HTTP_STATUS_FORBIDDEN) {
+                    throw RpcRejectedException("RPC HTTP status ${httpResponse.status}")
+                }
+                if (httpResponse.status != HTTP_STATUS_OK) {
+                    throw IllegalStateException("RPC HTTP status ${httpResponse.status}")
+                }
+                // data：从响应流中有界读取并去掉 gRPC 帧头的 protobuf 字节。
+                let data = readRpcBody(httpResponse.body)
+                // status：响应头或尾部携带的 gRPC 状态码字符串。
+                let status = httpResponse.trailers.getFirst("grpc-status") ??
+                    httpResponse.headers.getFirst("grpc-status") ?? "missing"
+                if (status == GRPC_STATUS_PERMISSION_DENIED || status == GRPC_STATUS_UNAUTHENTICATED) {
+                    throw RpcRejectedException("gRPC status ${status}")
+                }
+                if (status != GRPC_STATUS_OK) {
+                    throw IllegalStateException("gRPC status ${status}")
+                }
+                // decoded：解码后待校验关联标识的 RPC 响应。
+                let decoded = decodeResponse(data)
+                if (decoded.reqId != request.reqId) {
+                    throw IllegalStateException("RPC request ID mismatch")
+                }
+                decoded
+            } catch (e: Exception) {
+                // e：当前捕获的异常，记录前须经过脱敏。
+                // 丢弃失败或未完整消费的会话，防止影响下一次请求。
+                client = None
+                try {
+                    session.close()
+                } catch (_: Exception) {
+                    ()
+                }
+                throw e
+            }
+            // 应用级拒绝不表示连接损坏，允许后续请求继续复用。
+            if (response.status != RPC_STATUS_ACCEPTED) {
+                throw RpcRejectedException("RPC rejected ${request.uri}: ${logger.sanitize(response.message)}")
+            }
+            return response
+        }
+    }
+
+    /**
+     * 禁止后续请求，等待当前通道调用退出后关闭复用连接。
+     */
+    func close(): Unit {
+        closed.store(true)
+        synchronized(mutex) {
+            // session：本次 RPC 独占使用的可复用 HTTP/2 会话。
+            if (let Some(session) <- client) {
+                client = None
+                try {
+                    session.close()
+                } catch (_: Exception) {
+                    ()
+                }
+            }
+        }
+    }
+}
+
+/** 控制和数据采用独立持久连接，避免日志或结果上传占用心跳连接，稳态最多两条主动连接。 */
+class RpcTransport {
+    // config：客户端配置，构造客户端时复制为独立快照。
+    let config: ClientConfig
+    // hostId：带 cj 前缀的客户端实例标识。
+    let hostId: String
+    // requestSequence：为每次 RPC 生成关联标识的原子序列。
+    private let requestSequence = AtomicInt64(1)
+    // control：专供心跳和执行器同步使用的持久连接通道。
+    private let control: RpcLane
+    // data：结果和日志共用的数据连接，与控制连接隔离。
+    private let data: RpcLane
+    // encodedLabels：合并保留标签后的 JSON，构造时一次生成。
+    private let encodedLabels: String
+    // logger：负责日志过滤、脱敏和本地输出的适配器。
+    private let logger: ClientLogger
+    // telemetry：任务、通信及告警的监控计数器。
+    private let telemetry: ?ClientTelemetry
+
+    /**
+     * 创建独立的控制和数据通道，预先编码标签，首次请求时建立连接。
+     * @param config 客户端配置，构造客户端时复制为独立快照。
+     * @param hostId 带 cj 前缀的客户端实例标识。
+     * @param telemetry 任务、通信及告警的监控计数器。
+     */
+    init(config: ClientConfig, hostId: String, telemetry!: ?ClientTelemetry = None) {
+        this.config = config
+        this.hostId = hostId
+        this.telemetry = telemetry
+        logger = ClientLogger(config)
+        control = RpcLane(config, logger, "control", telemetry: telemetry)
+        data = RpcLane(config, logger, "data", telemetry: telemetry)
+        encodedLabels = config.effectiveLabels()
+    }
+
+    /**
+     * 发送 RPC 并校验 HTTP、gRPC、关联标识及应用响应状态。
+     * @param uri 心跳、注册、结果或日志的 SnailJob 业务路径。
+     * @param payload 当前 RPC 的单个 JSON 参数，发送时包装为数组。
+     */
+    func call(uri: String, payload: JsonValue): RpcResponse {
+        // request：待发送且带关联标识的 RPC 请求。
+        let request = RpcRequest()
+        request.reqId = requestSequence.fetchAdd(1)
+        request.uri = uri
+        request.body = JsonArray([payload]).toString()
+        request.headers = HashMap<String, String>(
+            [("host-id", hostId), ("host-ip", config.advertiseHost), ("host-port", config.port.toString()),
+                ("namespace", config.namespaceId), ("group-name", config.groupName), ("token", config.token),
+                ("version", CLIENT_METADATA_VERSION), ("system-version", SERVER_PROTOCOL_VERSION),
+                ("executor-type", EXECUTOR_TYPE_GO.toString()), ("label", encodedLabels)])
+        // response：已经通过协议及应用状态校验的 RPC 响应。
+        let response = try {
+            if (uri == "/beat" || uri == "/register/job/executors") {
+                control.call(request)
+            } else {
+                data.call(request)
+            }
+        } catch (e: Exception) {
+            // e：当前捕获的异常，记录前须经过脱敏。
+            // monitor：可选监控计数器，仅在存在时记录通信事件。
+            if (let Some(monitor) <- telemetry) {
+                monitor.rpcFailures.fetchAdd(1)
+            }
+            throw e
+        }
+        logger.log(ClientLogLevel.Debug, "RPC accepted uri=${uri} reqId=${request.reqId}", scope: "snailjob.transport")
+        return response
+    }
+    /**
+     * 禁止后续请求，等待当前通道调用退出后关闭复用连接。
+     */
+    func close(): Unit {
+        control.close()
+        data.close()
+    }
+}

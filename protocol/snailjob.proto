@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+option go_package = "opensnail.com/snail-job/snail-job-go/rpc";
+
+// RPC 元数据，只定义当前客户端所需字段；编号必须与服务端保持一致。
+message Metadata {
+  // SnailJob 业务接口路径，例如心跳或任务下发。
+  string uri = 3;
+  // 认证、实例身份、版本及路由标签等字符串元数据。
+  map<string, string> headers = 7;
+}
+
+// unary 请求信封，业务参数以 JSON 数组文本放在 body 中。
+message GrpcSnailJobRequest {
+  // 64 位请求关联标识，响应须原样返回以便校验。
+  int64 reqId = 1;
+  // 业务路径以及随请求传递的字符串元数据。
+  Metadata metadata = 2;
+  // JSON 编码的业务参数数组文本。
+  string body = 3;
+}
+
+// unary 响应信封，应用状态与 HTTP/gRPC 状态分别校验。
+message GrpcResult {
+  // 64 位请求关联标识，响应须原样返回以便校验。
+  int64 reqId = 1;
+  // SnailJob 应用级状态，1 表示接受，其他值表示拒绝。
+  int32 status = 2;
+  // 响应说明，记录到日志之前须脱敏。
+  string message = 3;
+  // 返回数据文本，结果和日志投递要求明确的 true 确认。
+  string data = 4;
+}
+
+
+// SnailJob 使用的单请求、单响应 gRPC 服务。
+service UnaryRequest {
+  // 调用路径固定为 /UnaryRequest/unaryRequest。
+  rpc unaryRequest (GrpcSnailJobRequest) returns (GrpcResult);
+}
+

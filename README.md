@@ -54,7 +54,7 @@
 
 ## 环境要求
 
-开发环境需提供仓颉工具链中的 `cjc`、`cjpm` 和与目标平台匹配的 stdx。已验证的版本组合为 Cangjie 1.0.5／1.0.6、stdx 1.0.5.1，服务端协议基准为 SnailJob 2.0.2。
+开发环境需提供 Git、仓颉工具链中的 `cjc`、`cjpm`，以及与目标平台匹配的 stdx。已验证的版本组合为 Cangjie 1.0.5／1.0.6、stdx 1.0.5.1，服务端协议基准为 SnailJob 2.0.2。
 
 ### 平台与构建边界
 
@@ -68,16 +68,7 @@
 
 其他目标需先确认相应仓颉和 stdx 发行支持，并按 `cjc -v` 显示的 target 添加二进制依赖声明，完成目标环境验收。
 
-| 项目 | 处理方式及原因 |
-|---|---|
-| 手写 Windows 编译与链接脚本 | 已移除；SDK／Demo 使用标准 `cjpm build`，测试由仓颉入口调用 CJPM |
-| DLL 文件枚举、固定 EXE 产物名、手动 `crypt32` 链接 | 已移除；产物后缀及必要的原生链接由目标工具链和 CJPM 处理 |
-| 传输依赖的文件上传／下载及 multipart 处理 | 已移除未使用代码及其 OS 条件编译分支；任务 RPC 采用函数处理器 |
-| `target.*.bin-dependencies` | 保留；stdx 是原生二进制依赖，当前 CJPM 要求按 target 声明，不能用不存在的通用二进制依赖节替代 |
-| `socket.reuseAddress = false` | 保留；这是通过通用 `std.net` API 实现的监听端口独占策略，不是 Windows API |
-| 编译依赖和动态库搜索路径 | 由部署环境配置；库文件必须匹配目标平台，无法随跨平台语言能力一起省略 |
-
-依赖声明采用 [CJPM 官方的目标平台二进制依赖配置](https://docs.cangjie-lang.cn/docs/1.0.5/tools/source_zh_cn/cmd-tools/cjpm_manual.html)。仅添加 Linux 声明不代表已经通过 Linux 验收。
+SDK／Demo 使用标准 `cjpm build` 构建，测试通过 `tests/runner` 运行。stdx 按目标平台在 `target.*.bin-dependencies` 中声明，编译依赖和动态库搜索路径由开发及部署环境配置。
 
 ### stdx 环境
 
@@ -111,7 +102,7 @@
 snailjob = { git = "https://github.com/linnuo050/snail-job-cj.git" }
 ```
 
-Git 依赖需要仓库已经上传完整 SDK 源码并具有可解析的提交。当前示例未指定 `branch`、`tag` 或 `commitId`；首次获取后由 `cjpm.lock` 记录实际提交。首次使用或主动更新依赖时执行 `cjpm update`，后续构建使用锁定版本。正式发布 `v0.1.0` 标签后，可在依赖中加入 `tag = "v0.1.0"` 固定该发布版本；仅修改 SDK 的 `version` 不会自动创建 Git 标签。
+首次使用时执行 `cjpm update` 获取 SDK，实际提交由 `cjpm.lock` 锁定。将锁文件纳入业务工程版本控制，后续执行 `cjpm build` 使用锁定提交；需要升级依赖时再执行 `cjpm update`。
 
 业务源码仅直接导入 `snailjob` 时，无需在业务清单中重复 SDK 的平台依赖声明。业务源码若直接导入 `stdx.encoding.json` 等 stdx 包，也需在业务工程声明相应 target 的二进制依赖；可参考 [Demo 清单](examples/basic/cjpm.toml) 中的 Windows／Linux 配置。`CANGJIE_STDX_PATH` 及动态库搜索路径仍需在开发、部署环境中配置。
 
@@ -194,9 +185,7 @@ cjpm update
 cjpm run
 ```
 
-Demo 通过 GitHub Git 依赖获取 SDK。构建使用远端锁定提交，SDK 源码改动需上传并更新依赖后才会进入 Demo；本地源码验证可使用 `tests/runner`。仓库根目录须包含 `cjpm.toml`、`src/`、`vendor/h2c/` 及其清单、源码和许可证。
-
-Demo 的命名空间、分组及 Token 在 `createConfig()` 中设置，使用时应调整为服务端对应配置。修改后重新编译，运行时按 Enter 优雅退出。
+Demo 使用 GitHub 上的 SDK 依赖，按 Enter 优雅退出。验证本地 SDK 源码使用 [原生测试入口](tests/README.md)。完整配置及任务操作见 [Demo 说明](examples/basic/README.md)。
 
 ### 5. 在管理页面创建任务
 
@@ -287,7 +276,7 @@ config.alertSink = Some({ alert => eprintln(alert.toJsonString()) })
 
 ## 测试代码
 
-`tests/` 提供仓颉原生协议、调度、监控和本地 h2c 验收，执行方法见 [测试说明](tests/README.md)。验收包含 2,000 任务、24 路并发下发、16 个执行名额，以及负载中的模拟服务端重启。测试入口不依赖 PowerShell 或 Python。原生测试不连接真实 SnailJob，不替代实际业务的稳定性、容量和进程恢复验收。
+`tests/` 验证本地 SDK 源码的协议、调度、监控及 h2c 通信，包含并发负载和模拟服务端重启。执行方法、负载参数及覆盖范围见 [测试说明](tests/README.md)。
 
 ## 业务使用要求与限制
 
@@ -314,7 +303,7 @@ config.alertSink = Some({ alert => eprintln(alert.toJsonString()) })
 
 ### 上线验收
 
-基础调度能力不等于生产可靠性承诺。上线前应在实际部署环境验证预期并发与频率、重复下发、服务端重启、断网、进程退出、超时、告警及补偿。Linux 等未验证目标仍需完成原生构建、依赖加载、端口绑定／重启、取消、退出和真实服务端联调；长期稳定性及滚动升级也需按业务部署验收。
+上线前应在实际部署环境验证依赖加载、预期并发与频率、重复下发、服务端重启、断网、进程退出、超时、告警及补偿，并按业务要求进行持续运行和滚动升级验收。平台验证范围见 [环境要求](#环境要求)。
 
 ## 项目结构
 

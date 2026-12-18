@@ -1,3 +1,4 @@
 version = 0
 
 [requires]
+  snailjob = {git = "https://github.com/linnuo050/snail-job-cj.git", commitId = "c2d5f2ad3f0de7aa8659aff3ea21e951837da76d"}

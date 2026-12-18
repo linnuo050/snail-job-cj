@@ -5,7 +5,7 @@ cjc-version = "1.0.5"
 output-type = "executable"
 
 [dependencies]
-# 从 GitHub 获取 SDK；发布版本标签后可添加 tag 固定版本。
+# 从 GitHub 获取 SDK，实际提交由 cjpm.lock 锁定。
 snailjob = { git = "https://github.com/linnuo050/snail-job-cj.git" }
 
 [target.x86_64-w64-mingw32.bin-dependencies]

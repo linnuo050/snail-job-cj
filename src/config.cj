@@ -3,7 +3,12 @@ package snailjob
 import std.collection.*
 import stdx.encoding.json.*
 
-/** 客户端配置，构造客户端时校验并复制，原配置的后续修改不影响已构造实例。 */
+/**
+ * 客户端配置，构造客户端时校验并复制，原配置的后续修改不影响已构造实例。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 public class ClientConfig {
     // serverHost：服务端 gRPC 主机名或 IP，不包含协议前缀。
     public var serverHost = "127.0.0.1"

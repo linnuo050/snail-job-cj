@@ -4,7 +4,12 @@ import std.sync.*
 import std.time.*
 import stdx.encoding.json.*
 
-/** 业务执行返回值。业务成功标记、任务终态和 RPC 上传确认具有不同语义。 */
+/**
+ * 业务执行返回值。业务成功标记、任务终态和 RPC 上传确认具有不同语义。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 public class ExecuteResult {
     // succeeded：业务成功标记，与 RPC 上传确认分别表示。
     public let succeeded: Bool
@@ -55,7 +60,12 @@ public class ExecuteResult {
     }
 }
 
-/** 已经校验任务身份的调度请求，保留原始字段用于去重比较和结果上报。 */
+/**
+ * 已经校验任务身份的调度请求，保留原始字段用于去重比较和结果上报。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class DispatchRequest {
     // raw：保留完整协议字段的原始 JSON 请求。
     let raw: JsonObject
@@ -96,7 +106,12 @@ class DispatchRequest {
     }
 }
 
-/** 每次执行独享的业务上下文，提供参数、日志和协作式取消，不在不同任务间共享。 */
+/**
+ * 每次执行独享的业务上下文，提供参数、日志和协作式取消，不在不同任务间共享。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 public class JobContext {
     // jobId：服务端任务标识，使用 64 位整数保持精度。
     public let jobId: Int64

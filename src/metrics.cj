@@ -3,7 +3,12 @@ package snailjob
 import std.time.*
 import stdx.encoding.json.*
 
-/** 不可变指标快照，各组件分别采样，跨组件瞬时值可能存在采样时差。 */
+/**
+ * 不可变指标快照，各组件分别采样，跨组件瞬时值可能存在采样时差。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 public class ClientMetrics {
     // acceptedTasks：成功接收的累计调度数，不表示服务端已确认结果。
     public let acceptedTasks: Int64
@@ -160,7 +165,12 @@ public class ClientMetrics {
     }
 }
 
-/** 固定告警码、说明及指标快照，不携带任务参数和认证信息。 */
+/**
+ * 固定告警码、说明及指标快照，不携带任务参数和认证信息。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 public class ClientAlert {
     // code：SDK 定义的固定告警码。
     public let code: String

@@ -5,7 +5,12 @@ import std.sync.*
 import std.time.*
 import stdx.encoding.json.*
 
-/** 管理任务接收、调度、执行和终态记录。共享状态由运行时锁保护，业务回调在锁外调用。 */
+/**
+ * 管理任务接收、调度、执行和终态记录。共享状态由运行时锁保护，业务回调在锁外调用。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class TaskRuntime {
     // config：客户端配置，构造客户端时复制为独立快照。
     let config: ClientConfig

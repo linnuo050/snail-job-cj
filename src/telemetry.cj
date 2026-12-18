@@ -4,7 +4,12 @@ import std.collection.*
 import std.sync.*
 import std.time.*
 
-/** 线程安全累计计数器及有界告警合并器，业务监控回调仅在监控线程调用。 */
+/**
+ * 线程安全累计计数器及有界告警合并器，业务监控回调仅在监控线程调用。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class ClientTelemetry {
     // config：客户端配置，构造客户端时复制为独立快照。
     let config: ClientConfig

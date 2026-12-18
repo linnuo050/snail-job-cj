@@ -2,7 +2,12 @@ package snailjob
 
 import std.collection.*
 
-/** 单个任务的运行和排队名额，由运行时互斥锁保护。 */
+/**
+ * 单个任务的运行和排队名额，由运行时互斥锁保护。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class JobSlots {
     // active：当前作用域实际占用的执行名额，由运行时锁保护。
     var active: Int64 = 0
@@ -10,7 +15,12 @@ class JobSlots {
     var queued: Int64 = 0
 }
 
-/** 单个批次的任务归属、服务端并发限制和名额，由运行时互斥锁保护。 */
+/**
+ * 单个批次的任务归属、服务端并发限制和名额，由运行时互斥锁保护。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class BatchSlots {
     // jobId：服务端任务标识，使用 64 位整数保持精度。
     let jobId: Int64
@@ -31,7 +41,12 @@ class BatchSlots {
     }
 }
 
-/** 管理三级并发名额及有界队列。全部方法须在运行时锁内调用，按接收顺序选择可运行任务。 */
+/**
+ * 管理三级并发名额及有界队列。全部方法须在运行时锁内调用，按接收顺序选择可运行任务。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class TaskScheduler {
     // config：客户端配置，构造客户端时复制为独立快照。
     let config: ClientConfig

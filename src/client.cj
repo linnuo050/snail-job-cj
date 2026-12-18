@@ -7,7 +7,12 @@ import std.sync.*
 import std.time.*
 import stdx.encoding.json.*
 
-/** 仓颉任务客户端入口。启动前注册执行器，调度时刻与业务失败重试由服务端决定。 */
+/**
+ * 仓颉任务客户端入口。启动前注册执行器，调度时刻与业务失败重试由服务端决定。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 public class SnailJobClient {
     // config：客户端配置，构造客户端时复制为独立快照。
     private let config: ClientConfig

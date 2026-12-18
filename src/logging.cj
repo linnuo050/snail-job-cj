@@ -6,7 +6,12 @@ import std.time.*
 import stdx.encoding.json.*
 import stdx.log.{Logger, LogRecord, LogLevel, Attr}
 
-/** 日志严重程度，Off 表示关闭相应输出通道。 */
+/**
+ * 日志严重程度，Off 表示关闭相应输出通道。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 public enum ClientLogLevel {
     Trace | Debug | Info | Warn | Error | Off
 
@@ -53,7 +58,12 @@ public enum ClientLogLevel {
     }
 }
 
-/** 默认本地日志输出格式。 */
+/**
+ * 默认本地日志输出格式。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 public enum ClientLogFormat {
     Text | Json
 
@@ -70,7 +80,12 @@ public enum ClientLogFormat {
     }
 }
 
-/** 已脱敏的结构化日志记录，可交给业务日志系统的适配回调输出。 */
+/**
+ * 已脱敏的结构化日志记录，可交给业务日志系统的适配回调输出。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 public class ClientLogRecord {
     // timestamp：记录生成的 Unix 毫秒时间戳。
     public let timestamp: Int64
@@ -130,7 +145,12 @@ public class ClientLogRecord {
 // consoleLogMutex：标准错误流写入锁，避免并发日志相互穿插。
 let consoleLogMutex = Mutex()
 
-/** 统一进行日志级别过滤、敏感值脱敏、文本截断及本地输出。 */
+/**
+ * 统一进行日志级别过滤、敏感值脱敏、文本截断及本地输出。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class ClientLogger {
     // config：客户端配置，构造客户端时复制为独立快照。
     private let config: ClientConfig
@@ -262,7 +282,12 @@ class ClientLogger {
     }
 }
 
-/** 传输日志桥接器，禁用底层调试输出，避免 HPACK 和帧转储暴露认证字节。 */
+/**
+ * 传输日志桥接器，禁用底层调试输出，避免 HPACK 和帧转储暴露认证字节。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class TransportLogBridge <: Logger {
     // sink：当前启用的业务回调或日志适配器。
     let sink: ClientLogger

@@ -5,7 +5,12 @@ import std.sync.*
 import std.time.*
 import stdx.encoding.json.*
 
-/** 远程日志队列条数和编码字节占用的采样结果。 */
+/**
+ * 远程日志队列条数和编码字节占用的采样结果。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class LogBufferStats {
     // count：日志队列当前条数。
     let count: Int64
@@ -22,7 +27,12 @@ class LogBufferStats {
     }
 }
 
-/** 支持并发写入的有界日志队列，由单个上传线程投递，确认失败时保留原队列前缀。 */
+/**
+ * 支持并发写入的有界日志队列，由单个上传线程投递，确认失败时保留原队列前缀。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class RemoteLogBuffer {
     // config：客户端配置，构造客户端时复制为独立快照。
     let config: ClientConfig

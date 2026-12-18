@@ -6,7 +6,12 @@ import std.sync.*
 import std.net.*
 import stdx.encoding.json.*
 
-/** 串行复用一条 HTTP/2 连接的通道。失败 RPC 不透明重放，由调用方决定是否重试。 */
+/**
+ * 串行复用一条 HTTP/2 连接的通道。失败 RPC 不透明重放，由调用方决定是否重试。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class RpcLane {
     // config：客户端配置，构造客户端时复制为独立快照。
     private let config: ClientConfig
@@ -177,7 +182,12 @@ class RpcLane {
     }
 }
 
-/** 控制和数据采用独立持久连接，避免日志或结果上传占用心跳连接，稳态最多两条主动连接。 */
+/**
+ * 控制和数据采用独立持久连接，避免日志或结果上传占用心跳连接，稳态最多两条主动连接。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class RpcTransport {
     // config：客户端配置，构造客户端时复制为独立快照。
     let config: ClientConfig

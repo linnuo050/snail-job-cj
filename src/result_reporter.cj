@@ -1,6 +1,11 @@
 package snailjob
 
-/** 独立于业务执行的结果投递器，失败只补报结果，不重新调用业务函数。 */
+/**
+ * 独立于业务执行的结果投递器，失败只补报结果，不重新调用业务函数。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class TaskResultReporter {
     // transport：复用控制与数据连接的 RPC 传输层。
     let transport: RpcTransport

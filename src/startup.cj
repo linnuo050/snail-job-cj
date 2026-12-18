@@ -1,6 +1,11 @@
 package snailjob
 
-/** 服务端应用或认证拒绝，用于区分立即失败的拒绝和可重试通信故障。 */
+/**
+ * 服务端应用或认证拒绝，用于区分立即失败的拒绝和可重试通信故障。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class RpcRejectedException <: Exception {
     /**
      * 保存服务端应用或认证拒绝的错误说明。

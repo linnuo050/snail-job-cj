@@ -1,3 +1,9 @@
+/**
+ * protobuf 消息字段和 gRPC wire 编码常量。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 package snailjob
 
 // protobuf wire 编码及 SnailJob 消息字段，均为包内编译期常量。

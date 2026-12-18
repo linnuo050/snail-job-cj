@@ -4,7 +4,12 @@ import std.sync.*
 import std.time.*
 import stdx.encoding.json.*
 
-/** 单次调度执行状态。执行名额由运行时锁保护，结果投递字段由本对象锁保护。 */
+/**
+ * 单次调度执行状态。执行名额由运行时锁保护，结果投递字段由本对象锁保护。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class TaskExecution {
     // request：本次执行最初接收的调度请求。
     let request: DispatchRequest

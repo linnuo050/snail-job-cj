@@ -1,3 +1,9 @@
+/**
+ * SnailJob protobuf 消息及 gRPC 帧编解码，包含消息大小限制和方法路径常量。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 package snailjob
 
 import std.collection.*
@@ -8,7 +14,12 @@ const MAX_RPC_BYTES: Int64 = 4 * 1024 * 1024
 // GRPC_METHOD：SnailJob unary gRPC 的固定 HTTP 路径。
 let GRPC_METHOD = "/UnaryRequest/unaryRequest"
 
-/** SnailJob unary RPC 请求，包含关联标识、业务路径、元数据和参数体。 */
+/**
+ * SnailJob unary RPC 请求，包含关联标识、业务路径、元数据和参数体。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class RpcRequest {
     // reqId：请求与响应之间的 64 位关联标识。
     var reqId: Int64 = 0
@@ -20,7 +31,12 @@ class RpcRequest {
     var body = ""
 }
 
-/** SnailJob unary RPC 响应，包含关联标识、应用状态及响应数据。 */
+/**
+ * SnailJob unary RPC 响应，包含关联标识、应用状态及响应数据。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class RpcResponse {
     // reqId：请求与响应之间的 64 位关联标识。
     var reqId: Int64 = 0
@@ -32,7 +48,12 @@ class RpcResponse {
     var data = ""
 }
 
-/** 协议所需的最小 protobuf 编码器，无需 JVM 序列化组件。 */
+/**
+ * 协议所需的最小 protobuf 编码器，无需 JVM 序列化组件。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class ProtoWriter {
     // buffer：逐字节追加的 protobuf 编码输出缓冲区。
     let buffer = ArrayList<UInt8>()
@@ -88,7 +109,12 @@ class ProtoWriter {
     }
 }
 
-/** 带长度和边界校验的 protobuf 读取器，跳过未知字段以兼容协议扩展。 */
+/**
+ * 带长度和边界校验的 protobuf 读取器，跳过未知字段以兼容协议扩展。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class ProtoReader {
     // buffer：只读 protobuf 消息字节，游标在 offset 中单独维护。
     let buffer: Array<UInt8>

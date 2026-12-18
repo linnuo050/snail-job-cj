@@ -6,7 +6,12 @@ import std.sync.*
 import std.time.*
 import stdx.encoding.json.*
 
-/** 使用真实 h2c 传输的本地模拟服务端，已确认结果在模拟重启之间保留。 */
+/**
+ * 使用真实 h2c 传输的本地模拟服务端，已确认结果在模拟重启之间保留。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class RuntimeTestServer {
     // port：本地模拟服务端监听端口，0 表示首次由系统分配。
     var port: UInt16 = 0
@@ -160,7 +165,12 @@ func runtimeConfig(serverPort: UInt16): ClientConfig {
     return config
 }
 
-/** 通过独立 HTTP/2 通道发送测试请求，并显式附加入站认证元数据。 */
+/**
+ * 通过独立 HTTP/2 通道发送测试请求，并显式附加入站认证元数据。
+ *
+ * @author hzf01
+ * @date 2026-12-18
+ */
 class RuntimeDriver {
     // config：被测 SDK 客户端的配置，驱动使用其回调地址发送调度。
     private let config: ClientConfig

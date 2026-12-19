@@ -1,5 +1,6 @@
 package snailjob_test_runner
 
+import std.collection.ArrayList
 import std.env.{getProcessId, getStdOut, getVariable, getWorkingDirectory}
 import std.fs.{Directory, File, Path, canonicalize, copy, exists}
 import std.process.execute
@@ -79,6 +80,31 @@ func writeTestManifest(root: Path, suite: Path): Unit {
     File.writeTo(suite.toString() + "/cjpm.toml", manifest.toArray())
 }
 
+/**
+ * 在构建输出目录中定位唯一默认可执行产物，不依赖操作系统后缀。
+ * @param suite 已完成编译的临时测试工程。
+ * @throws IllegalStateException 默认可执行产物缺失或存在多个候选。
+ */
+func nativeTestExecutable(suite: Path): String {
+    // candidates：排除模块元数据后的默认产物路径。
+    let candidates = ArrayList<String>()
+    Directory.walk(
+        suite.toString() + "/target/release/bin",
+        {
+            entry =>
+                if (entry.isRegular() && !entry.isSymbolicLink() && !entry.name.endsWith(".cjo") && (entry.name == "main" ||
+                    entry.name.startsWith("main."))) {
+                    candidates.add(entry.path.toString())
+                }
+                true
+        }
+    )
+    if (candidates.size != 1) {
+        throw IllegalStateException("Expected one native SDK test executable")
+    }
+    return candidates[0]
+}
+
 /** 创建隔离的同包测试工程，通过标准 cjpm 构建运行，原样返回测试退出码。 */
 main(): Int64 {
     try {
@@ -99,9 +125,12 @@ main(): Int64 {
         writeTestManifest(root, suite)
         println("Running native SDK checks with cjpm: ${suite}")
         getStdOut().flush()
-        // exitCode：继承终端的子进程退出码；可执行文件后缀与原生链接由 cjpm 负责。
-        let exitCode = execute("cjpm", ["run"], workingDirectory: Some(suite))
-        return exitCode
+        // buildCode：只由 CJPM 编译，测试程序单独执行以取得真实退出码。
+        let buildCode = execute("cjpm", ["build"], workingDirectory: Some(suite))
+        if (buildCode != 0) {
+            return buildCode
+        }
+        return execute(nativeTestExecutable(suite), [], workingDirectory: Some(suite))
     } catch (error: Exception) {
         // error：构建环境、目录复制或工具执行异常，不包含客户端业务认证配置。
         eprintln("Native test entry failed: ${error.message}")

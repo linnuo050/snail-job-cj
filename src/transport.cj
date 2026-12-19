@@ -214,8 +214,10 @@ class RpcLane {
 class RpcTransport {
     // config：客户端配置，构造客户端时复制为独立快照。
     let config: ClientConfig
-    // hostId：带 cj 前缀的客户端实例标识。
-    let hostId: String
+    // identity：首次通信前允许从结果目录恢复的客户端实例标识。
+    private var identity: String
+    // identityMutex：串行化首次身份恢复与请求关联标识分配。
+    private let identityMutex = Mutex()
     // requestSequence：为每次 RPC 生成关联标识的原子序列。
     private let requestSequence = AtomicInt64(1)
     // control：专供心跳和执行器同步使用的持久连接通道。
@@ -237,12 +239,35 @@ class RpcTransport {
      */
     init(config: ClientConfig, hostId: String, telemetry!: ?ClientTelemetry = None) {
         this.config = config
-        this.hostId = hostId
+        identity = hostId
         this.telemetry = telemetry
         logger = ClientLogger(config)
         control = RpcLane(config, logger, "control", telemetry: telemetry)
         data = RpcLane(config, logger, "data", telemetry: telemetry)
         encodedLabels = config.effectiveLabels()
+    }
+
+    /** 客户端当前实例标识，持久化模式下在首次通信前恢复。 */
+    prop hostId: String {
+        get() {
+            synchronized(identityMutex) {
+                return identity
+            }
+        }
+    }
+
+    /**
+     * 从独占结果目录恢复实例身份，通信开始后不允许再修改。
+     * @param hostId 目录中已经校验的稳定实例标识。
+     * @throws IllegalStateException 已经分配过 RPC 关联标识。
+     */
+    func restoreHostId(hostId: String): Unit {
+        synchronized(identityMutex) {
+            if (requestSequence.load() != 1) {
+                throw IllegalStateException("Cannot change an active client identity")
+            }
+            identity = hostId
+        }
     }
 
     /**
@@ -253,14 +278,17 @@ class RpcTransport {
     func call(uri: String, payload: JsonValue): RpcResponse {
         // request：待发送且带关联标识的 RPC 请求。
         let request = RpcRequest()
-        request.reqId = requestSequence.fetchAdd(1)
         request.uri = uri
         request.body = JsonArray([payload]).toString()
         request.headers = HashMap<String, String>(
-            [("host-id", hostId), ("host-ip", config.advertiseHost), ("host-port", config.port.toString()),
-                ("namespace", config.namespaceId), ("group-name", config.groupName), ("token", config.token),
-                ("version", CLIENT_METADATA_VERSION), ("system-version", SERVER_PROTOCOL_VERSION),
-                ("executor-type", EXECUTOR_TYPE_GO.toString()), ("label", encodedLabels)])
+            [("host-ip", config.advertiseHost), ("host-port", config.port.toString()), ("namespace", config.namespaceId),
+                ("group-name", config.groupName), ("token", config.token), ("version", CLIENT_METADATA_VERSION),
+                ("system-version", SERVER_PROTOCOL_VERSION), ("executor-type", EXECUTOR_TYPE_GO.toString()),
+                ("label", encodedLabels)])
+        synchronized(identityMutex) {
+            request.reqId = requestSequence.fetchAdd(1)
+            request.headers["host-id"] = identity
+        }
         // response：已经通过协议及应用状态校验的 RPC 响应。
         let response = try {
             if (uri == "/beat" || uri == "/register/job/executors") {

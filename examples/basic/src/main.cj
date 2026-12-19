@@ -48,7 +48,6 @@ main(): Int64 {
 /**
  * 所有配置均直接在代码中设置，SDK 和 Demo 不读取部署环境变量。
  * 修改后重新编译并重启；构造客户端时会校验并复制配置。
- *
  */
 func createConfig(): ClientConfig {
     // config：客户端配置，构造客户端时复制为独立快照。
@@ -87,10 +86,17 @@ func createConfig(): ClientConfig {
     config.maxQueuedTasksPerJob = 128
     // 运行、等待、待补报和去重记录的总容量。按频率和保留时间估算，满时拒绝新调度。
     config.maxRetainedTasks = 4096
-    // 任务终态后的保留阈值，至少 1 秒；结果确认且函数退出后才能清理，崩溃后不恢复。
+    // 任务终态后的保留阈值，至少 1 秒；结果确认且函数退出后才能清理。
     config.resultRetentionSeconds = 3600
     // 关闭时等待执行及补报的宽限时间，允许 0；不会强制杀死业务线程。
     config.shutdownGraceSeconds = 10
+    // 空字符串保持内存模式；启用时填写实例独占、重启后保留的本地数据目录。
+    // 目录须支持硬链接，保存任务参数和结果明文，需由部署环境限制访问权限。
+    config.resultStoreDirectory = ""
+    // config.resultStoreDirectory = "/data/example-app/snailjob-results"
+    // 已提交记录与在途最大结果预留的总预算，允许 8 MiB..1 TiB，默认 256 MiB。
+    // 写入失败后拒绝新任务并重试；只恢复已提交终态，不恢复未完成业务或日志。
+    config.maxResultStoreBytes = 256 * 1024 * 1024
 
     // SDK 默认无自定义标签。这里显式配置为空字典，需要路由标签时按下面示例添加。
     config.labels = HashMap<String, String>()

@@ -50,6 +50,10 @@ public class ClientConfig {
     public var resultRetentionSeconds: Int64 = 3600
     // shutdownGraceSeconds：关闭时等待执行及结果排空的宽限秒数。
     public var shutdownGraceSeconds: Int64 = 10
+    // resultStoreDirectory：结果存储的专用本地目录；空字符串保持内存模式。
+    public var resultStoreDirectory: String = ""
+    // maxResultStoreBytes：已存储结果和在途结果预留空间的总字节预算。
+    public var maxResultStoreBytes: Int64 = 256 * 1024 * 1024
     // maxBufferedLogs：远程日志队列的条数上限。
     public var maxBufferedLogs: Int64 = 1024
     // maxBufferedLogBytes：远程日志队列编码后的字节预算。
@@ -110,6 +114,8 @@ public class ClientConfig {
         copy.maxRetainedTasks = maxRetainedTasks
         copy.resultRetentionSeconds = resultRetentionSeconds
         copy.shutdownGraceSeconds = shutdownGraceSeconds
+        copy.resultStoreDirectory = resultStoreDirectory
+        copy.maxResultStoreBytes = maxResultStoreBytes
         copy.maxBufferedLogs = maxBufferedLogs
         copy.maxBufferedLogBytes = maxBufferedLogBytes
         copy.labels = labels.clone()
@@ -160,6 +166,7 @@ public class ClientConfig {
         validateLimits()
         validateLabels()
         validateRedactions()
+        validateResultStore()
     }
 
     /**
@@ -243,6 +250,23 @@ public class ClientConfig {
         for (value in logRedactedValues) {
             if (value.isEmpty() || value.size > MAX_REDACTION_VALUE_BYTES) {
                 throw IllegalArgumentException("Invalid log redaction value length")
+            }
+        }
+    }
+
+    /**
+     * 校验可选结果存储的预算和恢复记录上限。
+     * @throws IllegalArgumentException 存储预算、记录数或目录字符串不合法。
+     */
+    private func validateResultStore(): Unit {
+        if (maxResultStoreBytes < MAX_STORE_RECORD_BYTES || maxResultStoreBytes > MAX_RESULT_STORE_BYTES || (!resultStoreDirectory
+            .isEmpty() && maxRetainedTasks > MAX_PERSISTED_TASKS)) {
+            throw IllegalArgumentException("Invalid result store capacity")
+        }
+        // byte：目录文本中不允许出现的空字符和控制字符。
+        for (byte in resultStoreDirectory.toArray()) {
+            if (byte < ASCII_SPACE || byte == ASCII_DELETE) {
+                throw IllegalArgumentException("Control characters in result store directory")
             }
         }
     }

@@ -1,7 +1,7 @@
 package snailjob
 
 import std.collection.{ArrayList, HashMap}
-import std.sync.{AtomicBool, Mutex}
+import std.sync.{AtomicBool, AtomicInt64, Mutex}
 import std.time.DateTime
 import stdx.encoding.json.{JsonBool, JsonInt, JsonObject, JsonString, JsonValue}
 
@@ -24,6 +24,14 @@ class TaskRuntime {
     let logs: RemoteLogBuffer
     // reporter：只上传结果、不重新执行业务的投递器。
     let reporter: TaskResultReporter
+    // store：在回调端口独占期间持有的可选结果存储。
+    let store: ResultStore
+    // lifecycle：提供接收门禁和健康快照的生命周期状态。
+    private let lifecycle: ClientLifecycle
+    // executing：是否继续推进已经接收的等待任务，主动暂停不改变此标记。
+    private let executing = AtomicBool(false)
+    // recovered：本次启动恢复的终态记录数。
+    private let recovered = AtomicInt64(0)
     // mutex：保护执行器映射、去重记录及调度名额；业务函数在锁外执行。
     private let mutex = Mutex()
     // handlers：执行器名称到业务处理函数的映射。
@@ -49,16 +57,38 @@ class TaskRuntime {
      * @param transport 复用控制与数据连接的 RPC 传输层。
      * @param logger 负责日志过滤、脱敏和本地输出的适配器。
      * @param telemetry 任务、通信及告警的监控计数器。
+     * @param lifecycle 当前客户端的生命周期与通信健康状态。
      */
-    init(config: ClientConfig, transport: RpcTransport, logger: ClientLogger, telemetry: ClientTelemetry) {
+    init(config: ClientConfig, transport: RpcTransport, logger: ClientLogger, telemetry: ClientTelemetry,
+        lifecycle: ClientLifecycle) {
         this.config = config
         this.transport = transport
         this.logger = logger
         this.telemetry = telemetry
+        this.lifecycle = lifecycle
+        store = ResultStore(config)
         scheduler = TaskScheduler(config)
         logs = RemoteLogBuffer(config, logger, telemetry)
-        reporter = TaskResultReporter(transport, logger, telemetry)
+        reporter = TaskResultReporter(transport, logger, telemetry, store)
     }
+    /**
+     * 在监听端口独占后恢复终态记录，恢复过程不取得业务执行名额。
+     * @throws Exception 目录或恢复记录不满足身份、完整性和容量约束。
+     */
+    func prepare(): Unit {
+        // records：完整校验后一次性交给运行时的恢复集合。
+        let records = store.open(candidateHostId: transport.hostId)
+        if (store.enabled) {
+            transport.restoreHostId(store.restoredHostId())
+        }
+        synchronized(mutex) {
+            for (record in records) {
+                tasks[record.request.key] = TaskExecution.restore(record, taskContext(record.request))
+            }
+            recovered.store(records.size)
+        }
+    }
+
     /**
      * 注册非空且唯一的业务执行器；由公共客户端保证在启动前调用。
      * @param name 待注册的业务执行器名称。
@@ -86,6 +116,7 @@ class TaskRuntime {
      */
     func start(): Unit {
         running.store(true)
+        executing.store(true)
         accepting.store(true)
         reportWorker = spawn {reportLoop()}
         logWorker = spawn {
@@ -124,9 +155,6 @@ class TaskRuntime {
         // launch：离开运行时锁后需要启动的任务记录。
         var launch: ?TaskExecution = None
         synchronized(mutex) {
-            if (!accepting.load()) {
-                throw IllegalStateException("Client is stopping")
-            }
             // existing：同一去重键对应的已保留执行记录。
             if (let Some(existing) <- tasks.get(request.key)) {
                 if (!sameJson(existing.request.raw, request.raw)) {
@@ -135,6 +163,11 @@ class TaskRuntime {
                 telemetry.duplicateDispatches.fetchAdd(1)
                 return true
             }
+            // allowed：生命周期门禁采样，避免短路表达式隐含状态查询。
+            let allowed = lifecycle.admissionAllowed()
+            if (!accepting.load() || !allowed || !store.healthy()) {
+                throw IllegalStateException("Client is not ready for new dispatch")
+            }
             if (!handlers.contains(request.executorInfo)) {
                 throw IllegalArgumentException("Unknown executor")
             }
@@ -142,14 +175,18 @@ class TaskRuntime {
                 throw IllegalStateException("Retained task capacity reached")
             }
             // context：绑定当前请求身份、日志和取消信号的业务上下文。
-            let context = JobContext(request, {
-                level, message, location, detail => logs.write(request, level, message, location: location,
-                    detail: detail)
-            })
+            let context = taskContext(request)
             // task：当前执行记录，持有请求、上下文及结果投递状态。
-            let task = TaskExecution(request, context)
-            // ready：是否已取得实例、任务和批次名额，可立即执行。
-            let ready = scheduler.admit(task)
+            let task = TaskExecution(request, context, durable: store.enabled)
+            // 先预留结果空间，再尝试取得调度名额。
+            store.reserve(request)
+            // ready：预留失败时归还结果存储空间，避免预算泄漏。
+            let ready = try {
+                scheduler.admit(task)
+            } catch (error: Exception) {
+                store.releaseReservation(request.key)
+                throw error
+            }
             tasks[request.key] = task
             telemetry.acceptedTasks.fetchAdd(1)
             if (ready) {
@@ -164,15 +201,11 @@ class TaskRuntime {
     }
 
     /**
-     * 校验客户端就绪状态及服务端调度的身份、执行器类型和任务类型。
+     * 校验服务端调度的身份、执行器类型和任务类型。
      * @param request 已经解析任务身份的调度请求。
-     * @throws IllegalStateException 客户端尚未就绪。
      * @throws IllegalArgumentException 分组身份、执行器类型或任务类型不受支持。
      */
     private func validateDispatch(request: DispatchRequest): Unit {
-        if (!accepting.load()) {
-            throw IllegalStateException("Client is not ready for dispatch")
-        }
         if (textField(request.raw, "namespaceId") != config.namespaceId || textField(request.raw, "groupName") != config
             .groupName) {
             throw IllegalArgumentException("Namespace or group mismatch")
@@ -188,6 +221,16 @@ class TaskRuntime {
             throw IllegalArgumentException("Workflow execution is not supported in this release")
         }
     }
+    /**
+     * 绑定任务身份和日志回调，恢复记录的上下文不会交给业务执行器。
+     * @param request 需要绑定上下文的原始调度请求。
+     */
+    private func taskContext(request: DispatchRequest): JobContext {
+        return JobContext(request, {
+            level, message, location, detail => logs.write(request, level, message, location: location, detail: detail)
+        })
+    }
+
     /**
      * 启动已预留名额的任务，线程创建失败时提交失败结果并释放名额。
      * @param selected 已取得执行名额、待在锁外启动的任务集合。
@@ -251,7 +294,7 @@ class TaskRuntime {
     private func release(task: TaskExecution): Array<TaskExecution> {
         synchronized(mutex) {
             scheduler.release(task)
-            if (accepting.load()) {
+            if (executing.load()) {
                 return scheduler.readyTasks()
             }
             return Array<TaskExecution>()
@@ -281,6 +324,13 @@ class TaskRuntime {
         if (!task.complete(report)) {
             return
         }
+        try {
+            reporter.persist(task)
+        } catch (error: Exception) {
+            // error：内存终态保留供后台重试，上传前仍须完成持久化。
+            telemetry.signal("result_store_failed", "Result storage unavailable; new tasks are rejected")
+            logger.log(ClientLogLevel.Error, "Result retained in memory for persistence retry", detail: error.message)
+        }
         match {
             case finalStatus == TASK_STATUS_SUCCESS => telemetry.succeededTasks.fetchAdd(1)
             case finalStatus == TASK_STATUS_FAILURE => telemetry.failedTasks.fetchAdd(1)
@@ -291,7 +341,7 @@ class TaskRuntime {
             if (scheduler.cancelQueued(task)) {
                 task.workerExited.store(true)
             }
-            if (accepting.load()) {
+            if (executing.load()) {
                 scheduler.readyTasks()
             } else {
                 Array<TaskExecution>()
@@ -390,24 +440,88 @@ class TaskRuntime {
     private func reportLoop(): Unit {
         while (running.load()) {
             reporter.flush(snapshotTasks(), {=> running.load()})
-            synchronized(mutex) {
-                // expired：满足确认、退出和保留时长条件的去重键集合。
-                let expired = ArrayList<String>()
-                // key：执行记录的去重键，包含批次、任务及重试身份。
-                // task：当前执行记录，持有请求、上下文及结果投递状态。
-                for ((key, task) in tasks) {
-                    if (task.expired(config.resultRetentionSeconds)) {
-                        expired.add(key)
-                    }
-                }
-                // key：执行记录的去重键，包含批次、任务及重试身份。
-                for (key in expired) {
-                    tasks.remove(key)
-                }
-            }
+            cleanupExpired()
             sleep(Duration.millisecond * REPORT_POLL_MILLISECONDS)
         }
     }
+    /** 清理文件时不持有运行时锁，失败记录保留供下一轮重试。 */
+    private func cleanupExpired(): Unit {
+        for (task in snapshotTasks()) {
+            if (!task.expired(config.resultRetentionSeconds)) {
+                continue
+            }
+            try {
+                store.removeConfirmed(task.request.key)
+                synchronized(mutex) {
+                    tasks.remove(task.request.key)
+                }
+            } catch (error: Exception) {
+                // error：已确认结果清理失败不会丢弃内存保留记录。
+                telemetry.signal("result_store_failed", "Result cleanup failed; record retained")
+                logger.log(ClientLogLevel.Error, "Result cleanup retained for retry", detail: error.message)
+            }
+        }
+    }
+
+    /** 只暂停新接收，不停止已经取得名额和已经排队的任务。 */
+    func pause(): Unit {
+        synchronized(mutex) {
+            accepting.store(false)
+        }
+    }
+
+    /**
+     * 解除手动接收门禁，实际接收仍检查生命周期、通信和存储。
+     * @throws IllegalStateException 任务运行时尚未启动或已进入关闭流程。
+     */
+    func resume(): Unit {
+        synchronized(mutex) {
+            if (!running.load() || !executing.load()) {
+                throw IllegalStateException("Runtime is not running")
+            }
+            accepting.store(true)
+        }
+    }
+
+    /**
+     * 等待已接收任务、结果及日志排空，不取消业务，不持有生命周期锁。
+     * @param timeoutSeconds 允许等待的秒数，由公共入口校验。
+     * @return 排空且仍保持主动暂停时返回 true，超时、恢复或关闭返回 false。
+     */
+    func awaitDrain(timeoutSeconds: Int64): Bool {
+        // polls：采用相对等待次数，避免系统时间调整改变排空期限。
+        let polls = timeoutSeconds * BACKGROUND_POLLS_PER_SECOND
+        for (index in 0..=polls) {
+            if (!lifecycle.paused()) {
+                return false
+            }
+            if (health().isDrained) {
+                return true
+            }
+            if (index < polls) {
+                sleep(Duration.millisecond * BACKGROUND_POLL_MILLISECONDS)
+            }
+        }
+        return false
+    }
+
+    /** 组合轻量生命周期状态与当前运行指标，不执行磁盘或网络 I/O。 */
+    func health(): ClientHealth {
+        // pending：只读取原子持久化标记，不等待结果文件写入。
+        var pending: Int64 = 0
+        for (task in snapshotTasks()) {
+            if (task.pendingPersistence()) {
+                pending++
+            }
+        }
+        return lifecycle.health(metrics(), store, recovered.load(), pending)
+    }
+
+    /** 在所有投递线程结束后关闭存储，再由客户端释放回调端口。 */
+    func closeStore(): Unit {
+        store.close()
+    }
+
     /**
      * 在运行时锁内汇总任务状态，再结合日志队列和累计计数生成快照。
      */
@@ -445,6 +559,7 @@ class TaskRuntime {
      */
     func stop(): Unit {
         accepting.store(false)
+        executing.store(false)
         // task：当前执行记录，持有请求、上下文及结果投递状态。
         for (task in snapshotTasks()) {
             task.context.cancel()
@@ -470,8 +585,9 @@ class TaskRuntime {
         logWorker?.get()
         cancellationWorker?.get()
         if (metrics().pendingResults > 0) {
-            telemetry.signal("shutdown_unreported", "Client closed with unacknowledged in-memory task results")
-            logger.log(ClientLogLevel.Error, "Shutdown: task results remain unacknowledged in memory")
+            telemetry.signal("shutdown_unreported",
+                "Client closed with unacknowledged task results; inspect persistence configuration")
+            logger.log(ClientLogLevel.Error, "Shutdown: task results remain unacknowledged")
         }
     }
 }

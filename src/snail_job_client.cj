@@ -24,6 +24,8 @@ public class SnailJobClient {
     private let telemetry: ClientTelemetry
     // runtime：负责接收、调度和结束任务的运行时。
     private let runtime: TaskRuntime
+    // lifecycle：独立维护生命周期和通信健康，不承载任务调度。
+    private let lifecycle: ClientLifecycle
     // mutex：串行保护执行器注册、启停状态转换及监听和后台线程创建。
     private let mutex = Mutex()
     // started：是否已尝试启动，用于禁止重复启动同一实例。
@@ -50,7 +52,8 @@ public class SnailJobClient {
         let hostId = "cj-${DateTime.now().toUnixTimeStamp().toNanoseconds()}"
         telemetry = ClientTelemetry(this.config, logger)
         transport = RpcTransport(this.config, hostId, telemetry: Some(telemetry))
-        runtime = TaskRuntime(this.config, transport, logger, telemetry)
+        lifecycle = ClientLifecycle(this.config)
+        runtime = TaskRuntime(this.config, transport, logger, telemetry, lifecycle)
     }
 
     /**
@@ -80,13 +83,21 @@ public class SnailJobClient {
             // listenerExited：本次监听线程是否退出，贯穿启动各阶段。
             let listenerExited = AtomicBool(false)
             startListener(listenerExited)
+            runtime.prepare()
             registerClient(listenerExited)
             startWorkers(listenerExited)
             logger.log(ClientLogLevel.Info,
                 "Registered client ${transport.hostId} at ${config.advertiseHost}:${config.port}")
         } catch (e: Exception) {
-            // e：启动异常；关闭流程回收已创建的监听及后台资源。
-            close()
+            // e：保留启动原始异常，关闭失败另外记录，不覆盖主要失败原因。
+            if (!stopping.load()) {
+                lifecycle.fail()
+            }
+            try {
+                close()
+            } catch (cleanup: Exception) {
+                localError("Startup cleanup", cleanup)
+            }
             throw e
         }
     }
@@ -103,6 +114,7 @@ public class SnailJobClient {
             if (!started.compareAndSwap(false, true)) {
                 throw IllegalStateException("Client can only start once")
             }
+            lifecycle.beginStart()
         }
     }
 
@@ -131,6 +143,21 @@ public class SnailJobClient {
                     // e：监听线程异常，经统一日志器脱敏后记录。
                     localError("Client listener failed", e)
                 } finally {
+                    lifecycle.listenerEnded()
+                    if (!stopping.load()) {
+                        // 监听意外退出时先停止接收和写入，再允许新进程接管同一目录。
+                        try {
+                            runtime.stop()
+                            runtime.join()
+                        } catch (failure: Exception) {
+                            localError("Listener shutdown", failure)
+                        }
+                        try {
+                            runtime.closeStore()
+                        } catch (failure: Exception) {
+                            localError("Listener store close", failure)
+                        }
+                    }
                     listenerExited.store(true)
                 }
             }
@@ -154,7 +181,13 @@ public class SnailJobClient {
                 .maxRequestBodySize(MAX_RPC_BYTES + GRPC_FRAME_HEADER_BYTES)
                 .readTimeout(Duration.second * config.rpcTimeoutSeconds)
                 .writeTimeout(Duration.second * config.rpcTimeoutSeconds)
-                .afterBind({=> ready.store(true)})
+                .afterBind(
+                    {
+                        =>
+                            lifecycle.listenerBound()
+                            ready.store(true)
+                    }
+                )
                 .build()
         } catch (e: Exception) {
             // e：监听器尚未接管套接字时的构建异常。
@@ -211,6 +244,7 @@ public class SnailJobClient {
             throw IllegalArgumentException("Client startup cancelled or listener closed")
         }
         registerExecutors()
+        lifecycle.registered()
     }
 
     /**
@@ -227,6 +261,7 @@ public class SnailJobClient {
             heartbeatWorker = spawn {heartbeatLoop()}
             runtime.start()
             telemetry.start({=> runtime.metrics()})
+            lifecycle.started()
         }
     }
 
@@ -235,22 +270,94 @@ public class SnailJobClient {
      * @throws Exception 关闭监听资源或等待后台线程时发生未被隔离的异常。
      */
     public func close(): Unit {
-        // 与启动创建监听器及线程的操作串行，防止关闭后又创建资源。
         synchronized(mutex) {
-            if (!started.load() || !stopping.compareAndSwap(false, true)) {
+            if (!stopping.compareAndSwap(false, true)) {
                 return
             }
+            started.store(true)
+            lifecycle.beginClose()
         }
-        // listener：已经构建的本地 HTTP/2 监听服务。
-        if (let Some(listener) <- server) {
-            listener.close()
+        // failure：首个关闭异常，其他资源仍依次回收。
+        var failure: ?Exception = None
+        // actions：先停任务和投递，再关存储，最后释放用于目录占用保护的回调端口。
+        let actions: Array<() -> Unit> = [
+            {=> runtime.stop()},
+            {=> transport.close()},
+            {
+                =>
+                    heartbeatWorker?.get()
+                    ()
+            },
+            {=> runtime.join()},
+            {=> telemetry.close()},
+            {=> runtime.closeStore()},
+            {
+                =>
+                    server?.close()
+                    ()
+            },
+            {
+                =>
+                    listenerWorker?.get()
+                    ()
+            }
+        ]
+        for (action in actions) {
+            try {
+                action()
+            } catch (error: Exception) {
+                if (failure.isNone()) {
+                    failure = error
+                }
+                lifecycle.fail()
+            }
         }
-        runtime.stop()
-        transport.close()
-        heartbeatWorker?.get()
-        runtime.join()
-        listenerWorker?.get()
-        telemetry.close()
+        lifecycle.closed()
+        if (let Some(error) <- failure) {
+            throw error
+        }
+    }
+
+    /**
+     * 主动暂停新任务接收，心跳、已接收任务和结果补报继续运行。
+     * @throws IllegalStateException 客户端尚未运行、已失败或正在关闭。
+     */
+    public func pause(): Unit {
+        synchronized(mutex) {
+            lifecycle.pause()
+            runtime.pause()
+        }
+    }
+
+    /**
+     * 解除主动暂停；实际就绪状态仍受通信、存储和容量约束。
+     * @throws IllegalStateException 客户端尚未运行、已失败或正在关闭。
+     */
+    public func resume(): Unit {
+        synchronized(mutex) {
+            lifecycle.resume()
+            runtime.resume()
+        }
+    }
+
+    /**
+     * 暂停接收后等待现有任务、结果及日志排空，不强制取消业务。
+     * @param timeoutSeconds 等待秒数，允许零秒立即检查。
+     * @return 已排空且仍保持暂停返回 true；超时、恢复或关闭返回 false。
+     * @throws IllegalArgumentException 等待秒数不在允许范围内。
+     * @throws IllegalStateException 客户端不处于运行或暂停状态。
+     */
+    public func drain(timeoutSeconds!: Int64 = DEFAULT_DRAIN_TIMEOUT_SECONDS): Bool {
+        if (timeoutSeconds < 0 || timeoutSeconds > MAX_DRAIN_TIMEOUT_SECONDS) {
+            throw IllegalArgumentException("Invalid drain timeout")
+        }
+        pause()
+        return runtime.awaitDrain(timeoutSeconds)
+    }
+
+    /** 取得生命周期、就绪、通信、存储及排空快照，不内置 HTTP 探针端口。 */
+    public func health(): ClientHealth {
+        runtime.health()
     }
 
     /**
@@ -289,12 +396,17 @@ public class SnailJobClient {
         // next：下一次心跳及执行器同步的截止时刻。
         var next = DateTime.now() + Duration.second * config.heartbeatSeconds
         while (!stopping.load()) {
+            if (!lifecycle.listenerHealthy()) {
+                break
+            }
             if (DateTime.now() >= next) {
                 try {
                     heartbeat()
                     registerExecutors()
+                    lifecycle.registered()
                 } catch (e: Exception) {
                     // e：当前捕获的异常，记录前须经过脱敏。
+                    lifecycle.communicationFailed()
                     telemetry.heartbeatFailures.fetchAdd(1)
                     telemetry.signal("heartbeat_failed", "Client heartbeat or executor registration failed")
                     localError("Heartbeat/register", e)
